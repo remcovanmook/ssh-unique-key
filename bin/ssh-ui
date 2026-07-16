@@ -1,17 +1,6 @@
 #!/bin/bash
+# Launch the web UI on the system python3. Stdlib only — no venv, no pip.
 set -e
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 LIB_DIR="$(dirname "$SCRIPT_DIR")/lib"
-VENV_DIR="$LIB_DIR/venv"
-REQUIREMENTS="$LIB_DIR/requirements-ui.txt"
-PYTHON_SCRIPT="$LIB_DIR/ssh-ui.py"
-
-# Create venv on first run
-if [ ! -d "$VENV_DIR" ]; then
-    echo "First run: setting up Python environment..."
-    python3 -m venv "$VENV_DIR"
-    "$VENV_DIR/bin/pip" install --quiet -r "$REQUIREMENTS"
-    echo "Done."
-fi
-
-exec "$VENV_DIR/bin/python" "$PYTHON_SCRIPT" "$@"
+exec python3 "$LIB_DIR/ssh-ui.py" "$@"

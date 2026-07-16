@@ -376,3 +376,77 @@ body.popout-mode #popout-close:hover {
 }
 
 /* Hide normal close bits in popout if not handled by header hide above */
+/* --- Phase 1: utility classes replacing inline styles (CSP: no unsafe-inline) --- */
+
+.hidden { display: none; }
+
+.security-banner {
+    display: none;
+    background-color: #d32f2f;
+    color: white;
+    text-align: center;
+    padding: 10px;
+    font-weight: bold;
+}
+.security-banner.visible { display: block; }
+
+.page-header { margin-bottom: 10px; }
+.page-header h1 { margin: 0; }
+
+.section-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.toolbar-right { margin-bottom: 15px; text-align: right; }
+.table-tight { margin-top: 0; }
+.panel { background: #fff; border: 1px solid #ddd; border-radius: 4px; margin-top: 10px; }
+
+.host-td { vertical-align: top; background-color: #fff; }
+.host-cell { display: flex; align-items: center; justify-content: space-between; }
+.host-cell .btn-copy { margin-left: 10px; }
+.host-alias { font-weight: bold; padding-bottom: 2px; }
+.muted-italic { color: #999; font-style: italic; }
+.no-key { color: #ccc; font-style: italic; font-size: 0.8em; }
+.empty-row { text-align: center; color: #777; padding: 20px; }
+
+.user-chip { display: inline-flex; align-items: center; margin-right: 5px; margin-bottom: 4px; }
+.key-chip { display: inline-flex; align-items: center; margin-right: 5px; }
+.cell-actions { white-space: nowrap; }
+.icon-lg { font-size: 1.2em; }
+.action-rotate { color: #2196f3; margin-right: 5px; }
+.action-delete { color: #f44336; }
+
+.form-row { margin-bottom: 10px; }
+.input-full { width: 100%; padding: 5px; box-sizing: border-box; }
+.check-label { display: flex; align-items: center; cursor: pointer; }
+.check-label input { margin-right: 8px; }
+.warn-note { color: #b00; display: block; margin-top: 4px; }
+.modal-actions { text-align: right; margin-top: 20px; }
+
+.scroll-box { max-height: 200px; overflow-y: auto; background: #fafafa; border: 1px solid #ddd; }
+.radio-row { margin-bottom: 8px; }
+.mono { font-family: monospace; }
+.break-all { word-break: break-all; }
+.mb-20 { margin-bottom: 20px; }
+.mb-10 { margin-bottom: 10px; }
+
+.terminal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.terminal-header h3 { margin: 0; }
+.btn-sm { padding: 4px 8px; font-size: 0.8em; }
+.mr-5 { margin-right: 5px; }
+.btn-logout { background-color: #666; color: white; }
+
+.result-pre {
+    background: #f4f4f4;
+    padding: 10px;
+    border: 1px solid #ddd;
+    overflow: auto;
+    max-height: 300px;
+    font-size: 0.9em;
+    white-space: pre-wrap;
+}
+
+.fingerprint-table { margin: 0; font-size: 0.9em; }
+.connect-list { margin-bottom: 20px; max-height: 200px; overflow-y: auto; }

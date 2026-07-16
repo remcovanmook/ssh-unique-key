@@ -71,6 +71,18 @@ Issues are referenced by the `W#` IDs from [ARCHITECTURE.md §2 and §4](ARCHITE
 
 ## Phase 1 — Drop Flask: stdlib rewrite (~2 weeks)
 
+> **Status: COMPLETE (2026-07-16, branch `refactor/phase-1`).** All exit-gate
+> checks pass; the web terminal is back on the hand-rolled WebSocket. Two
+> notes: (1) the WS/PTY session protocol lives in its own `terminal.py`
+> module (a 9th file) to keep `handlers.py` under the ~250-line cap;
+> (2) the legacy `/create`/`/connect` external-terminal fallback endpoints
+> (`launch_terminal_script`) were dropped, not ported — every interactive
+> flow now runs through the in-browser terminal, which also removed one of
+> W3's three command-construction sites. `/api/deploy` (in-Python until
+> Phase 4 lands `bin/ssh-deploy`) pins via UserKnownHostsFile — the last
+> `accept-new` is gone. Linux run of the suite is covered by CI; local
+> verification was macOS/python3.14.
+
 **Goal:** the web UI runs on the system `python3` with zero pip dependencies. `lib/requirements-ui.txt` is deleted. `lib/venv/` is no longer created.
 
 The existing [`lib/ssh-ui.py`](lib/ssh-ui.py) is replaced wholesale by a stdlib-only implementation. Because the old code is monolithic anyway, this phase doubles as the Python module split — we build the new layout from the start rather than splitting an inherited monolith later.
