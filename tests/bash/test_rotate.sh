@@ -298,7 +298,7 @@ new_case "remote remove refuses to drop the key it must keep"
 mkdir -p "$SANDBOX/$N/h/.ssh"
 AK="$SANDBOX/$N/h/.ssh/authorized_keys"
 printf 'ssh-rsa AAAAOLD old\n' > "$AK"
-eval "$(grep '^REMOTE_REMOVE=' "$ROTATE")"
+eval "$(grep '^REMOTE_REMOVE=' "$REPO_ROOT/bin/_ssh-unique-key.inc.sh")"
 printf 'ssh-rsa AAAAOLD\nssh-ed25519 AAAANEW\n' | HOME="$SANDBOX/$N/h" sh -c "$REMOTE_REMOVE"
 check "exit 3" [ "$?" -eq 3 ]
 check "authorized_keys untouched" grep -q "AAAAOLD" "$AK"

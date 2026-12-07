@@ -54,18 +54,8 @@ EOF
     exit "${1:-0}"
 }
 
-# --- Remote scripts -------------------------------------------------------
-# Constants, run as: exec sh -c '<script>'. Single line and free of single
-# quotes so they survive any login shell. Input arrives on stdin only.
-#
-# Add: stdin = one authorized_keys line. Idempotent.
-# shellcheck disable=SC2016
-REMOTE_ADD='umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" || exit 2; IFS= read -r k; [ -n "$k" ] || exit 2; touch "$f" || exit 2; if grep -qxF -- "$k" "$f"; then exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 2; fi; printf "%s\n" "$k" >> "$f" || exit 2'
-# Remove: stdin line 1 = "<type> <base64>" to remove, line 2 = "<type>
-# <base64>" that MUST still be present afterwards. Exits 3 and changes
-# nothing if the result would not contain the key to keep.
-# shellcheck disable=SC2016
-REMOTE_REMOVE='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r old; IFS= read -r keep; [ -n "$old" ] || exit 2; [ -n "$keep" ] || exit 2; [ -f "$f" ] || exit 2; t="$f.rotate.$$"; grep -vF -- "$old" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; grep -qF -- "$keep" "$t" || { rm -f "$t"; exit 3; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
+# The remote authorized_keys scripts (REMOTE_ADD, REMOTE_REMOVE) live in
+# _ssh-unique-key.inc.sh, shared with ssh-del and ssh-template-rotate.
 MARKER="ssh-unique-key-rotation-ok"
 
 # Exit codes of one identity's rotation (subshell) — see run_one.

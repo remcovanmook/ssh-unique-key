@@ -44,11 +44,6 @@ EOF
     exit "${1:-0}"
 }
 
-# Remove one authorized_keys line: stdin = "<type> <base64>". Exits 0 when
-# the key is gone (or was not there), 2 on failure. Constant; run as
-# exec sh -c '<this>'.
-# shellcheck disable=SC2016
-REMOTE_DEL='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r k; [ -n "$k" ] || exit 2; [ -f "$f" ] || exit 0; grep -qF -- "$k" "$f" || exit 0; t="$f.del.$$"; grep -vF -- "$k" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
 
 KEEP_REMOTE=0; ASSUME_YES=0; POSITIONAL=()
 while [ "$#" -gt 0 ]; do
