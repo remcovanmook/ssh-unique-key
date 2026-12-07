@@ -29,7 +29,7 @@ Your SSH public key is effectively a tracking token.
 ./install.sh
 ```
 
-This installs commands to `~/bin` (ensure it's in your `$PATH`) and stores key data in `~/.ssh/unique_keys`.
+This installs commands to `~/bin` and stores key data in `~/.ssh/unique_keys`. If `~/bin` is not on your `PATH`, the installer prints the line to add to your shell's startup file (it never edits that file itself), then runs `ssh-doctor` and lists the next steps.
 
 Options:
 
