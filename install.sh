@@ -41,37 +41,95 @@ msg() { echo -e "\033[0;32m[+]\033[0m $*"; }
 warn() { echo -e "\033[0;33m[!]\033[0m $*"; }
 err() { echo -e "\033[0;31m[X]\033[0m $*" >&2; exit 1; }
 
+BLOCK_START="# --- SSH-UNIQUE-KEY START ---"
+BLOCK_END="# --- SSH-UNIQUE-KEY END ---"
+
+# Only tokens ssh accepts in Include (%h). Everything host-specific —
+# host-key pin, identity file, user options — lives in the per-host
+# pinned.conf that ssh-new generates (see write_host_pin).
 get_config_block() {
     cat <<BLOCK
-# --- SSH-UNIQUE-KEY START ---
-Include ${KEYS_DIR}/config-top.d/*
-Include ${KEYS_DIR}/by-key/%K/trusted.conf
-IdentityFile ${KEYS_DIR}/by-key/%K/%r/identity
-Include ${KEYS_DIR}/by-host/%h/config
-IdentityFile ${KEYS_DIR}/by-host/%h/%r/identity
-Include ${KEYS_DIR}/config-bottom.d/*
-# --- SSH-UNIQUE-KEY END ---
+$BLOCK_START
+Include "${KEYS_DIR}/config-top.d/*"
+Include "${KEYS_DIR}/by-host/%h/pinned.conf"
+Include "${KEYS_DIR}/config-bottom.d/*"
+$BLOCK_END
 BLOCK
 }
 
-setup_config() {
-    msg "Setting up SSH config..."
-    mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"
-    
-    if grep -q "SSH-UNIQUE-KEY START" "$CONFIG_FILE"; then
-         msg "Config already appears managed."
-    else
-         warn "Prepending configuration to $CONFIG_FILE"
-         TMP=$(mktemp)
-         get_config_block > "$TMP"
-         echo "" >> "$TMP"
-         cat "$CONFIG_FILE" >> "$TMP"
-         mv "$TMP" "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
-         msg "Config updated."
+# A config line ssh cannot parse makes EVERY ssh command fail. Ask the ssh on
+# PATH to parse the block before it goes anywhere near ~/.ssh/config.
+verify_config_block() {
+    local tmp out
+    tmp=$(mktemp)
+    get_config_block > "$tmp"
+    if ! out=$(ssh -F "$tmp" -G sshuk-probe.invalid 2>&1); then
+        rm -f "$tmp"
+        warn "Your ssh ($(command -v ssh)) does not accept the ssh-unique-key config block:"
+        echo "$out" | head -5 >&2
+        err "Nothing was installed and $CONFIG_FILE was not changed."
     fi
-    
+    rm -f "$tmp"
+}
+
+# Existing hosts get their pin files (re)generated BEFORE the config block
+# starts pointing at them, so there is no window in which they are unpinned.
+refresh_host_pins() {
+    (
+        # shellcheck source=bin/_ssh-unique-key.inc.sh
+        source "$INSTALL_LIB/_ssh-unique-key.inc.sh"
+        count=0
+        for dir in "$UUID_DIR"/*/; do
+            [ -f "$dir/known_host_keys" ] || continue
+            if write_host_pin "${dir%/}"; then
+                count=$((count + 1))
+            else
+                warn "Could not write pin files for ${dir%/} (no stored host keys?)."
+            fi
+        done
+        [ "$count" -eq 0 ] || msg "Refreshed host-key pins for $count existing host(s)."
+    )
+}
+
+setup_config() {
     msg "Ensuring directory structure..."
     mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d}
+    refresh_host_pins
+
+    msg "Setting up SSH config..."
+    mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"
+
+    local has_start=0 has_end=0 current tmp backup
+    if grep -qxF -- "$BLOCK_START" "$CONFIG_FILE"; then has_start=1; fi
+    if grep -qxF -- "$BLOCK_END" "$CONFIG_FILE"; then has_end=1; fi
+    if [ "$has_start" -ne "$has_end" ]; then
+        err "$CONFIG_FILE has a damaged ssh-unique-key block (one marker missing). Fix it by hand; nothing was changed."
+    fi
+
+    if [ "$has_start" -eq 1 ]; then
+        current=$(awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1} p {print} $0 == e {p=0}' "$CONFIG_FILE")
+        if [ "$current" == "$(get_config_block)" ]; then
+            msg "Config block already up to date."
+            return 0
+        fi
+        warn "Updating the ssh-unique-key block in $CONFIG_FILE"
+    else
+        warn "Prepending configuration to $CONFIG_FILE"
+    fi
+
+    backup="$CONFIG_FILE.sshuk-backup-$(date +%Y%m%d%H%M%S)"
+    cp -p "$CONFIG_FILE" "$backup"
+    msg "Previous config saved as $backup"
+
+    tmp=$(mktemp)
+    get_config_block > "$tmp"
+    echo "" >> "$tmp"
+    # Everything outside the old block is kept byte for byte.
+    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" >> "$tmp"
+    # Written in place (not renamed over) so a symlinked config stays a symlink.
+    cat "$tmp" > "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
+    rm -f "$tmp"
+    msg "Config updated."
 }
 
 check_deps() {
@@ -86,6 +144,7 @@ check_deps() {
 
 do_install() {
     check_deps
+    verify_config_block
     
     msg "Installing scripts to stable location $INSTALL_LIB..."
     mkdir -p -m 700 "$INSTALL_LIB"

@@ -117,8 +117,8 @@ All data lives under `~/.ssh/unique_keys`:
     config                    # Host-specific SSH config
     known_host_keys           # Stored host public keys
     <user>/                   # Per-user keypairs
-  by-key/<base64-key> ->      # Symlinks by host public key (for %K token)
-  by-host/<hostname>  ->      # Symlinks by hostname (fallback)
+  by-key/<base64-key> ->      # Index by host public key
+  by-host/<hostname>  ->      # Symlinks by hostname (what ~/.ssh/config follows)
   templates/<name>/           # Key templates
   config-top.d/               # User config overrides (loaded first)
   config-bottom.d/            # Global defaults (loaded last)
@@ -128,17 +128,16 @@ All data lives under `~/.ssh/unique_keys`:
 Your `~/.ssh/config` gets these includes:
 
 ```text
-Include config-top.d/*        # Your overrides
-Include by-key/%K             # Cryptographic lookup (preferred)
-Include by-host/%h            # Hostname fallback
-Include config-bottom.d/*     # Global defaults
+Include config-top.d/*              # Your overrides
+Include by-host/%h/pinned.conf      # This host's key pin, identity and options
+Include config-bottom.d/*           # Global defaults
 ```
 
-### Lookup Paths
+### How a host is looked up and verified
 
-**`by-key/%K` (primary):** When SSH connects and knows the host's public key, it resolves config via the base64-encoded key. This path is the identity proof itself — if the symlink exists, the host is verified. `StrictHostKeyChecking` is disabled on this path because the directory structure *is* the check.
+`by-host/<name>` points at the host's directory. Its generated `pinned.conf` tells SSH to verify the server against exactly the host keys stored when you ran `ssh-new` — not your general `known_hosts` — with strict checking on, and to use that host's unique key. A server presenting any other key is refused. Hosts you have not provisioned are untouched and behave as plain SSH.
 
-**`by-host/%h` (fallback):** For first connections (before the key is known) or on systems without `%K` support (stock macOS SSH). Standard `known_hosts` verification applies.
+The installer asks your `ssh` to parse this block before writing it, keeps a timestamped backup of `~/.ssh/config`, and upgrades the block from older versions in place. Re-run `./install.sh` after updating.
 
 ## Security Model
 
@@ -152,7 +151,7 @@ A compromised key on Server A gives the attacker access to Server A only. The ke
 
 ### MITM Protection
 
-`ssh-new` stores the server's full public key set on first contact. On subsequent runs (adding users, updating aliases), it re-scans and diffs the keys. If they've changed, it aborts with a security warning.
+`ssh-new` stores the server's full public key set on first contact. Every later `ssh` to that host is verified against exactly those keys, and `ssh-new` re-scans and diffs them on subsequent runs (adding users, updating aliases). If they've changed, the connection is refused.
 
 ### Legacy Device Isolation
 

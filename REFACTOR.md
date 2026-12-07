@@ -213,6 +213,23 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
+## Config block without `%K` (landed 2026-12-07)
+
+> **Status: COMPLETE (branch `fix/config-block-pinning`).** Closes W11. The
+> installer's `~/.ssh/config` block used `%K` in `Include`, which OpenSSH
+> rejects as a fatal parse error — a fresh install broke every `ssh` command.
+> The block is now three `Include` lines using only `%h`; each host's
+> generated `pinned.conf` + `known_hosts.pin` pin plain `ssh host` to the
+> stored host keys with `StrictHostKeyChecking yes`
+> ([ARCHITECTURE.md §6](ARCHITECTURE.md#6-ssh-config-integration)).
+> `install.sh` verifies the block with `ssh -G` before writing, upgrades an
+> old block in place with a backup, regenerates pins for existing hosts, and
+> removes leftover `trusted.conf` files. Covered by
+> `tests/bash/test_install_config.sh`. Open follow-ups are listed in
+> ARCHITECTURE.md §10 (`by-key/` index, `IdentitiesOnly`).
+
+---
+
 ## Identity-key rotation engine (landed ahead of Phase 5)
 
 > **Status: COMPLETE (2026-12-07, branch `feat/key-rotation`).** `ssh-user-rotate`
