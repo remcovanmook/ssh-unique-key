@@ -105,6 +105,39 @@ check "removal kept other options" grep -q "^LocalForward " "$D/config"
 ( source "$K/bin/_ssh-unique-key.inc.sh"; set_host_notice "$D" $'two\nlines' ) 2>/dev/null
 check "a multi-line notice is refused" [ "$?" -ne 0 ] && [ ! -e "$D/notice.txt" ]
 
+CASE="hostile CLI input is refused before anything happens"
+MARK="$SANDBOX/injected"
+before=$(cd "$K" && find . | sort | shasum)
+for arg in 'root@$(touch '"$MARK"')' '$(touch '"$MARK"')@host' 'root@host;touch '"$MARK" \
+           '-oProxyCommand=touch '"$MARK" 'root@-oProxyCommand=x' 'root@../../etc' 'ro ot@host' $'root@host\nx'; do
+    out=$(ssh-new --no-connect "$arg" 2>&1 </dev/null); st=$?
+    check "ssh-new refuses: $arg" [ "$st" -ne 0 ]
+    check "  ...as invalid input or an unknown option, before scanning" grep -qE "Invalid|Unknown option" <<<"$out"
+    refute "  ...after trying the network" grep -q "Checking host" <<<"$out"
+done
+out=$(ssh-new --no-connect --template '../../x' root@alpha.test 2>&1 </dev/null)
+check "ssh-new refuses a path-like template name" [ "$?" -ne 0 ]
+out=$(ssh-new --no-connect --key-comment 'a$(touch '"$MARK"')' root@alpha.test 2>&1 </dev/null)
+check "ssh-new refuses a key comment with shell syntax" [ "$?" -ne 0 ]
+for name in '../escape' '../../x' 'a/b' '-x' '..' 'x$(touch '"$MARK"')'; do
+    out=$(ssh-template create "$name" 2>&1 </dev/null); st=$?
+    check "ssh-template refuses: $name" [ "$st" -ne 0 ]
+done
+refute "a template directory escaped the store" [ -e "$K/escape" ] || [ -e "$HOME/.ssh/x" ]
+refute "any injected command ran" [ -e "$MARK" ]
+check "store unchanged" [ "$(cd "$K" && find . | sort | shasum)" = "$before" ]
+
+CASE="ssh-template generate-opk: the issuer is validated and passed as one argument"
+mkdir -p "$SANDBOX/opkbin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s"\nexit 0\n' "$SANDBOX/opk.args" > "$SANDBOX/opkbin/opkssh"
+chmod +x "$SANDBOX/opkbin/opkssh"
+ssh-template create opk1 >/dev/null 2>&1 </dev/null
+out=$(printf 'https://evil.example --insecure\n' | PATH="$SANDBOX/opkbin:$PATH" ssh-template generate-opk opk1 2>&1); st=$?
+check "an issuer with an extra argument is refused" [ "$st" -ne 0 ]
+refute "opkssh was run with it" [ -e "$SANDBOX/opk.args" ]
+out=$(printf 'https://idp.example.com/realms/x\n/nonexistent\n' | PATH="$SANDBOX/opkbin:$PATH" ssh-template generate-opk opk1 2>&1)
+check "a valid issuer reaches opkssh as exactly one argument" [ "$(cat "$SANDBOX/opk.args" 2>/dev/null)" = "$(printf 'login\n--issuer\nhttps://idp.example.com/realms/x')" ]
+
 CASE="-V is version and -v is verbose, as in ssh"
 for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
     out=$("$cmd" -V 2>&1 </dev/null)

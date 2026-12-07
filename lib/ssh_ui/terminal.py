@@ -14,7 +14,7 @@ rejected. Every spawn argv is validated field-by-field before fork.
 import json
 import os
 
-from . import BIN_DIR, pty_manager, validators
+from . import BIN_DIR, limits, pty_manager, validators, ws
 
 
 def spawn_argv(cmd, args):
@@ -63,10 +63,15 @@ def ws_session(websocket, term_id):
         attached = True
         send("output", data="\r\n--- Re-attached to session ---\r\n")
 
+    rate = limits.RateLimit(*limits.SESSION_MESSAGES)
     try:
         while True:
             raw = websocket.recv_text()
             if raw is None:
+                break
+            if not rate.allow():
+                send("error", message="too many messages; closing")
+                websocket.close(ws.CLOSE_POLICY)
                 break
             try:
                 msg = json.loads(raw)

@@ -171,19 +171,23 @@ def api_user_delete(req):
     return _json({"ok": True})
 
 
-def _write_pin_file(uuid, hostname):
-    """Temp known_hosts pinning `hostname` to the identity's stored host keys."""
-    stored = os.path.join(UUID_DIR, uuid, "known_host_keys")
-    with open(stored, "r", encoding="utf-8") as f:
-        lines = [line.split() for line in f if line.strip()]
+# The askpass helper ssh-copy-id runs to get the password. It contains no
+# secret: the password reaches it only through the environment of that one
+# ssh-copy-id process, so it is never written to disk.
+_ASKPASS_SCRIPT = '#!/bin/sh\nprintf \'%s\\n\' "$SSHUK_ASKPASS_PASSWORD"\n'
+
+
+def _private_runtime_dir():
+    """$XDG_RUNTIME_DIR when it is a private directory of ours (memory-backed
+    on most Linux systems), else the store's tmp/ (created 0700)."""
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg and os.path.isdir(xdg) and not os.path.islink(xdg):
+        st = os.stat(xdg)
+        if st.st_uid == os.getuid() and (st.st_mode & 0o077) == 0:
+            return xdg
     os.makedirs(TMP_DIR, mode=0o700, exist_ok=True)
-    pin_path = os.path.join(TMP_DIR, f"pin_{uuid[:16]}_{os.getpid()}")
-    fd = os.open(pin_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        for parts in lines:
-            if len(parts) >= 3:
-                f.write(f"{hostname} {parts[1]} {parts[2]}\n")
-    return pin_path
+    os.chmod(TMP_DIR, 0o700)
+    return TMP_DIR
 
 
 def api_deploy(req):
@@ -196,29 +200,33 @@ def api_deploy(req):
     password = req.form.get("password", "")
     if len(password) > 1024:
         return _err("password too long")
-    pub_path = os.path.join(UUID_DIR, uuid, user, "identity.pub")
+    if any(c in password for c in "\x00\n\r"):
+        return _err("the password must be a single line")
+    host_dir = os.path.join(UUID_DIR, uuid)
+    pub_path = os.path.join(host_dir, user, "identity.pub")
+    pin_path = os.path.join(host_dir, "known_hosts.pin")
     if not os.path.exists(pub_path):
         return _err("identity not found", 404)
+    if not os.path.isfile(pin_path):
+        return _err("this host has no pin file; run ssh-doctor", 409)
 
-    pin_path = askpass_path = None
+    askpass_path = None
     try:
-        pin_path = _write_pin_file(uuid, hostname)
-        os.makedirs(TMP_DIR, mode=0o700, exist_ok=True)
-        askpass_path = os.path.join(TMP_DIR, f"askpass_{os.getpid()}")
-        fd = os.open(
-            askpass_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700
-        )
-        safe_password = password.replace("'", "'\\''")
+        askpass_path = os.path.join(
+            _private_runtime_dir(), f"sshuk-askpass-{os.getpid()}-{os.urandom(6).hex()}")
+        fd = os.open(askpass_path,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700)
         with os.fdopen(fd, "w") as f:
-            f.write(f"#!/bin/sh\necho '{safe_password}'\n")
+            f.write(_ASKPASS_SCRIPT)
 
         env = os.environ.copy()
-        env.update(
-            SSH_ASKPASS=askpass_path, SSH_ASKPASS_REQUIRE="force", DISPLAY="dummy:0"
-        )
+        env.update(SSH_ASKPASS=askpass_path, SSH_ASKPASS_REQUIRE="force",
+                   DISPLAY="dummy:0", SSHUK_ASKPASS_PASSWORD=password)
+        # Pinned to the stored host keys (the host's own pin file).
         proc = subprocess.run(
             ["ssh-copy-id", "-i", pub_path,
              "-o", f"UserKnownHostsFile={pin_path}",
+             "-o", "GlobalKnownHostsFile=/dev/null",
              "-o", "StrictHostKeyChecking=yes",
              f"{user}@{hostname}"],
             env=env, capture_output=True, text=True, timeout=120,
@@ -231,6 +239,5 @@ def api_deploy(req):
     except (OSError, subprocess.TimeoutExpired) as e:
         return _err(f"deploy failed: {e}", 500)
     finally:
-        for path in (askpass_path, pin_path):
-            if path and os.path.exists(path):
-                os.unlink(path)
+        if askpass_path and os.path.lexists(askpass_path):
+            os.unlink(askpass_path)

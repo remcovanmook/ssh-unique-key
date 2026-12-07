@@ -44,6 +44,11 @@ set -- "${POSITIONAL_ARGS[@]}"
 if [ "$#" -lt 1 ]; then usage; fi
 COMMAND="$1"
 TEMPLATE_NAME="${2:-}"
+# Every command but `list` names a template; it is a path component below.
+if [ "$COMMAND" != "list" ]; then
+    [ -n "$TEMPLATE_NAME" ] || err "Name the template."
+    validate_template_name "$TEMPLATE_NAME" >/dev/null || exit 1
+fi
 TEMPLATE_PATH="$TEMPLATE_DIR/$TEMPLATE_NAME"
 
 case "$COMMAND" in
@@ -99,16 +104,17 @@ case "$COMMAND" in
             *) ISSUER="$INPUT_ISSUER" ;;
         esac
         
-        OPK_ARGS=""
+        OPK_ARGS=()
         if [ -n "$ISSUER" ]; then
+            validate_issuer_url "$ISSUER" >/dev/null || err "The issuer must be a plain https URL (or google, microsoft, gitlab)."
             echo "$ISSUER" > "$TEMPLATE_PATH/.issuer"
-            OPK_ARGS="--issuer $ISSUER"
+            OPK_ARGS=(--issuer "$ISSUER")
         else
             rm -f "$TEMPLATE_PATH/.issuer"
         fi
         
         echo "Starting opkssh login workflow..."
-        opkssh login $OPK_ARGS
+        opkssh login ${OPK_ARGS[@]+"${OPK_ARGS[@]}"}
         
         echo "--------------------------------------------------------"
         echo "Please verify where opkssh saved your key (e.g. ~/.ssh/id_ecdsa)"

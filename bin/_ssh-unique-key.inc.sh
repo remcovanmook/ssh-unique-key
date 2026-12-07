@@ -6,6 +6,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     exit 1
 fi
 
+# --- Validators (the twin of lib/ssh_ui/validators.py) ---
+# shellcheck source=./_validators.inc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_validators.inc.sh"
+
 # --- Version ---
 SSHK_VERSION="260108-01"
 
@@ -68,17 +72,7 @@ ensure_base_dirs() {
     fi
 }
 
-get_host_from_arg() { echo "$1" | sed 's/.*@//'; }
-get_user_from_arg() { if [[ "$1" == *"@"* ]]; then echo "$1" | sed 's/@.*//'; else echo "$USER"; fi; }
 
-get_uuid_path_from_host() {
-    local LINK_PATH="$HOST_DIR/$1"
-    if [ ! -L "$LINK_PATH" ]; then return 1; fi
-    local REAL_PATH
-    REAL_PATH=$(cd "$HOST_DIR" && readlink -f "$LINK_PATH")
-    if [ ! -d "$REAL_PATH" ]; then err "Symlink broken for '$1'."; fi
-    echo "$REAL_PATH"
-}
 
 # --- Stored host keys ---
 # stored_host_keys FILE -> one "<type> <base64>" line per stored key.
@@ -177,13 +171,6 @@ EOF
 }
 
 # --- Scan & Auth Functions ---
-get_full_host_scan() {
-    local DATA
-    debug "Running ssh-keyscan on $1..."
-    DATA=$(ssh-keyscan "$1" 2>/dev/null | grep -v "^#")
-    if [ -z "$DATA" ]; then return 1; fi
-    echo "$DATA"
-}
 
 get_host_uuid_from_scan_data() {
     local DATA="$1"
@@ -450,14 +437,6 @@ nested_host_links() {
 # else. No user text is ever written into a config line (W2).
 NOTICE_MARK="# ssh-unique-key notice: shows notice.txt before connecting (ssh-new --comment)"
 
-# validate_notice_text TEXT — one line, at most 300 characters, no control
-# characters.
-is_valid_notice_text() {
-    local LC_ALL=C
-    [ -n "$1" ] && [ "${#1}" -le 300 ] || return 1
-    case "$1" in *[[:cntrl:]]*) return 1 ;; esac
-    return 0
-}
 
 # remove_host_notice_lines FILE — drop our notice lines (current and the old
 # interpolated style) from a host config, keeping everything else.

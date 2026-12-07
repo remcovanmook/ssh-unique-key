@@ -560,7 +560,7 @@ Each WebSocket connection owns one PTY. `spawn` is rejected if a PTY is already 
 
 ### Attack surface inventory
 
-Every place untrusted data enters the system. Post-refactor, every entry goes through `lib/ssh_ui/validators.py` (Python) which has a paired bash module `bin/_validators.inc.sh`. The two modules are tested against a shared golden corpus.
+Every place untrusted data enters the system. Every entry goes through `lib/ssh_ui/validators.py` (Python) or its twin `bin/_validators.inc.sh` (bash, loaded by the shared include for every command). The two modules implement the same function set and are tested against one shared list of inputs, `tests/validators/corpus.tsv`.
 
 | # | Input | Validator | Notes |
 | --- | ----- | --------- | ----- |
@@ -569,9 +569,9 @@ Every place untrusted data enters the system. Post-refactor, every entry goes th
 | 3 | `key_comment` | `validate_key_comment` | `^[a-zA-Z0-9 ._@-]+$`, max 128 |
 | 4 | `comment` text (for `--comment`) | `validate_comment_text` | length-bounded; written to `notice.txt`, never interpolated (W2 fix) |
 | 5 | `target_host` (deploy) | `validate_hostname` | `^[a-zA-Z0-9.-]+(:[0-9]+)?$` |
-| 6 | `password` (deploy) | length-bounded | written to a `SSH_ASKPASS` script (0700, in `$XDG_RUNTIME_DIR` or `~/.ssh/unique_keys/tmp`), deleted post-run |
+| 6 | `password` (deploy) | ≤ 1024 characters, single line | never written to disk: a constant `SSH_ASKPASS` helper (no secret in it; `$XDG_RUNTIME_DIR` when private, else `~/.ssh/unique_keys/tmp` at 0700, created `O_EXCL`/`O_NOFOLLOW`, removed in `finally`) prints `$SSHUK_ASKPASS_PASSWORD`, which is set only in that one `ssh-copy-id` process's environment |
 | 7 | `uuid` in API routes | `validate_uuid` | strict `^[a-f0-9]{64}$` (was `os.path.basename` only) |
-| 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints |
+| 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints. Limits (`lib/ssh_ui/limits.py`): 30 upgrades per minute, 8 sessions at once, 400 messages per 2 s per session, 64 KiB per frame |
 | 9 | Inbound URL `?token=...` | `hmac.compare_digest` | |
 | 10 | `ssh-keyscan` output | `awk` + `sort` | Untrusted from a network MITM perspective; pinned on second use |
 | 13 | Arguments ssh passes to `ssh-unique-key-conn` (`%K`, `%t`, `%H`, `%n`, `%C`) — the first three come from the remote server or the command line | fixed character class and length per argument, in the helper | Its stdout is trusted by ssh as `known_hosts` lines; anything invalid yields no output and no file (§6) |
