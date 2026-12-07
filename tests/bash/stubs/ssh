@@ -16,6 +16,15 @@
 #   log              every invocation's argv, one line each
 set -u
 : "${FAKE_REMOTE:?}"
+# `ssh -Q` (what this machine supports) is answered by the real ssh.
+if [ "${1:-}" = "-Q" ]; then
+    here=$(cd "$(dirname "$0")" && pwd)
+    IFS=: ; for d in $PATH; do
+        [ "$(cd "$d" 2>/dev/null && pwd)" = "$here" ] && continue
+        [ -x "$d/ssh" ] && exec "$d/ssh" "$@"
+    done
+    exit 1
+fi
 echo "$*" >> "$FAKE_REMOTE/log"
 
 VERBOSE=0; PIN=""; NOAUTH=0; IDENTITIES=(); DEST=""; CMD=""

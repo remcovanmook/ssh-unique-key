@@ -397,7 +397,7 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
 
 Rotates identity keys to the strongest type the host accepts. Bulk modes are a sequential loop over the single-identity procedure below; one identity's failure does not stop the rest, and the exit status is non-zero if any failed. `--upgrade` restricts the run to identities that would move to a stronger type, `--older-than <days>` to old keys, and `--dry-run` reports the plan without changing anything.
 
-**Strength ladder** (one table, `new_key_rank` in the script): ed25519 > ecdsa > rsa ≥ 3072 > smaller rsa > dsa. A rotation never moves down the ladder. Template-linked identities (symlinks) and hardware-backed keys are skipped — those belong to `ssh-template-rotate`.
+**Strength ladder** (one table, `new_key_rank` in the script): mldsa44-ed25519 > ed25519 > ecdsa > rsa ≥ 3072 > smaller rsa > dsa. A rotation never moves down the ladder. Template-linked identities (symlinks) and hardware-backed keys are skipped — those belong to `ssh-template-rotate`. `mldsa44-ed25519` is OpenSSH's post-quantum hybrid signature key (ML-DSA-44 and Ed25519; OpenSSH 10.6+). It is a candidate only when this machine's `ssh -Q key` lists it **and** the server advertises it in `server-sig-algs`; a server that advertises it but refuses the key is handled like any other refused candidate (rolled back, next rung). Stronger ML-DSA levels, when OpenSSH adds them, go above it in the same table.
 
 ```text
  1. Resolve host → UUID via by-host (basename of the link, validated as a UUID)
