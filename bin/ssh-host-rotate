@@ -318,18 +318,18 @@ SCAN_FPS=""; ADDED_FPS=""; SUMMARY_REMOVED=""; SUMMARY_ADDED=""
 } >&2
 while IFS= read -r k; do
     [ -n "$k" ] || continue
-    f=$(fp_of "$k"); printf '  removed    %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    f=$(fp_of "$k"); printf '  removed    %-18s %s\n' "${f#* }" "${f%% *}" >&2
     SUMMARY_REMOVED="$SUMMARY_REMOVED ${f%% *}"
 done <<< "$REMOVED"
 while IFS= read -r k; do
     [ -n "$k" ] || continue
-    f=$(fp_of "$k"); printf '  added      %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    f=$(fp_of "$k"); printf '  added      %-18s %s\n' "${f#* }" "${f%% *}" >&2
     ADDED_FPS="$ADDED_FPS ${f%% *} "; SCAN_FPS="$SCAN_FPS ${f%% *} "
     SUMMARY_ADDED="$SUMMARY_ADDED ${f%% *}"
 done <<< "$ADDED"
 while IFS= read -r k; do
     [ -n "$k" ] || continue
-    f=$(fp_of "$k"); printf '  unchanged  %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    f=$(fp_of "$k"); printf '  unchanged  %-18s %s\n' "${f#* }" "${f%% *}" >&2
     SCAN_FPS="$SCAN_FPS ${f%% *} "
 done <<< "$KEPT"
 cat >&2 <<EOF

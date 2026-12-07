@@ -95,7 +95,7 @@ emit_result() {
             "$(json_str "$2")" "$(json_str "$1")" "$(json_str "$3")" \
             "$(json_str "$4")" "$(json_str "$5")"
     else
-        printf '%-8s %-40s %-10s -> %-10s %s\n' "$1" "$2" "$3" "$4" "$5"
+        printf '%-8s %-40s %-15s -> %-15s %s\n' "$1" "$2" "$3" "$4" "$5"
     fi
 }
 
