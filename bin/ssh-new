@@ -249,30 +249,11 @@ else
 fi
 
 info "Linking..."
-ln -sf "$CANONICAL" "$HOST_DIR/$HOST_NAME"
-echo "$SCAN_SORTED" | while read -r l; do
-   B64=$(echo "$l" | awk '{print $3}')
-   if [ -n "$B64" ]; then
-       MAX_PATH=4096
-       MAX_NAME=255
-       FULL_PATH="$KEY_DIR/$B64"
-
-       # Check total path length
-       if [ ${#FULL_PATH} -gt $MAX_PATH ]; then
-           warn "Total path too long (${#FULL_PATH} > $MAX_PATH). Skipping by-key link."
-           continue
-       fi
-
-       # Check if any path component (separated by /) exceeds filesystem limit (255)
-       MAX_LEN=$(echo "$B64" | awk -F/ '{max=0; for(i=1;i<=NF;i++) if(length($i)>max) max=length($i); print max}')
-       
-       if [ "$MAX_LEN" -gt $MAX_NAME ]; then
-           warn "Key path component too long ($MAX_LEN > $MAX_NAME). Skipping by-key link."
-       else
-           mkdir -p "$KEY_DIR/$(dirname "$B64")" && ln -sf "$CANONICAL" "$KEY_DIR/$B64"
-       fi
-   fi
-done
+# -n: replace an existing link instead of creating one inside its target.
+ln -sfn "$CANONICAL" "$HOST_DIR/$HOST_NAME"
+# Index every stored host key, so ssh-unique-key-conn recognises this host by
+# its key under any name (see index_host_keys).
+index_host_keys "$CANONICAL" || warn "Could not index the host keys; this host will only be found by name."
 
 if [ "$NO_CONNECT" -eq 1 ]; then
     info "Setup complete. Connection skipped (--no-connect)."

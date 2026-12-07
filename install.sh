@@ -44,57 +44,177 @@ err() { echo -e "\033[0;31m[X]\033[0m $*" >&2; exit 1; }
 BLOCK_START="# --- SSH-UNIQUE-KEY START ---"
 BLOCK_END="# --- SSH-UNIQUE-KEY END ---"
 
-# Only tokens ssh accepts in Include (%h). Everything host-specific —
-# host-key pin, identity file, user options — lives in the per-host
-# pinned.conf that ssh-new generates (see write_host_pin).
+CONN_HELPER="${INSTALL_LIB}/ssh-unique-key-conn"
+# The key file names plain ssh tries by default. Listing any IdentityFile
+# turns those defaults off, so the block lists them itself — through a link
+# that only exists for hosts the store does not know.
+CLASSIC_KEYS="id_rsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk"
+# Set by verify_config_block to the most capable block this ssh accepts:
+#   "full-tag"  connect-time lookup by host key, skipped for names that are
+#               already pinned (Match !tagged; OpenSSH >= 9.4)
+#   "full"      the same lookup, run for every connection (OpenSSH >= 8.5)
+#   "basic"     lookup by name only (no KnownHostsCommand)
+BLOCK_MODE="full-tag"
+# Must match PINNED_TAG in bin/_ssh-unique-key.inc.sh (what pinned.conf sets).
+PINNED_TAG="ssh-unique-key-pinned"
+
+# The block uses only tokens ssh accepts where they appear. ARCHITECTURE.md §6
+# explains each part; in short:
+#
+#   by-host/%h/pinned.conf   a NAME the store knows: pin, own key, no agent.
+#   by-host/%h/%r/identity   fallback for a hand-made by-host/<name>/
+#                            directory that has no pinned.conf.
+#   Match final exec …       every connection: ssh-unique-key-conn looks the
+#                            server's HOST KEY up while ssh verifies it.
+#                            conn/%C      -> the host's own directory, if the
+#                                            key is in the store;
+#                            conn/%C.k    -> ~/.ssh, and
+#                            conn/%C.a    -> the user's agent, if it is not.
+#   Match all                ends that Match so nothing after it is
+#                            conditional on the helper.
 get_config_block() {
-    cat <<BLOCK
-$BLOCK_START
-Include "${KEYS_DIR}/config-top.d/*"
-Include "${KEYS_DIR}/by-host/%h/pinned.conf"
-Include "${KEYS_DIR}/config-bottom.d/*"
-$BLOCK_END
-BLOCK
+    local k
+    echo "$BLOCK_START"
+    echo "Include \"${KEYS_DIR}/config-top.d/*\""
+    echo "Include \"${KEYS_DIR}/by-host/%h/pinned.conf\""
+    echo "IdentityFile \"${KEYS_DIR}/by-host/%h/%r/identity\""
+    if [ "$BLOCK_MODE" != "basic" ]; then
+        if [ "$BLOCK_MODE" == "full-tag" ]; then
+            # Criteria are tested left to right: for a pinned name the exec
+            # is never run and nothing in this section applies.
+            echo "Match final !tagged ${PINNED_TAG} exec \"'${CONN_HELPER}' reset %C\""
+        else
+            echo "Match final exec \"'${CONN_HELPER}' reset %C\""
+        fi
+        echo "    KnownHostsCommand \"${CONN_HELPER}\" known %I %K %t %H %n %C"
+        echo "    IdentityFile \"${KEYS_DIR}/conn/%C/%r/identity\""
+        for k in $CLASSIC_KEYS; do
+            echo "    IdentityFile \"${KEYS_DIR}/conn/%C.k/${k}\""
+        done
+        echo "    IdentityAgent \"${KEYS_DIR}/conn/%C.a\""
+        echo "Match all"
+    fi
+    echo "Include \"${KEYS_DIR}/config-bottom.d/*\""
+    echo "$BLOCK_END"
 }
 
 # A config line ssh cannot parse makes EVERY ssh command fail. Ask the ssh on
 # PATH to parse the block before it goes anywhere near ~/.ssh/config.
-verify_config_block() {
-    local tmp out
+block_parses() {
+    local tmp rc=0
     tmp=$(mktemp)
     get_config_block > "$tmp"
-    if ! out=$(ssh -F "$tmp" -G sshuk-probe.invalid 2>&1); then
-        rm -f "$tmp"
-        warn "Your ssh ($(command -v ssh)) does not accept the ssh-unique-key config block:"
-        echo "$out" | head -5 >&2
-        err "Nothing was installed and $CONFIG_FILE was not changed."
-    fi
+    BLOCK_ERROR=$(ssh -F "$tmp" -G sshuk-probe.invalid 2>&1 >/dev/null) || rc=1
     rm -f "$tmp"
+    return "$rc"
 }
 
-# Existing hosts get their pin files (re)generated BEFORE the config block
-# starts pointing at them, so there is no window in which they are unpinned.
-refresh_host_pins() {
+verify_config_block() {
+    case "$KEYS_DIR" in
+        *\'*|*\"*) err "Your home directory path contains a quote character, which the ssh config block cannot express." ;;
+    esac
+    BLOCK_MODE="full-tag"
+    if block_parses; then return 0; fi
+    # No Tag / Match tagged (OpenSSH < 9.4): the lookup still works, it just
+    # runs for pinned names too.
+    BLOCK_MODE="full"
+    if block_parses; then return 0; fi
+    local full_error="$BLOCK_ERROR"
+    BLOCK_MODE="basic"
+    if block_parses; then
+        warn "Your ssh ($(command -v ssh), $(ssh -V 2>&1)) does not accept the connect-time host-key lookup:"
+        echo "$full_error" | grep -v "No such file" | head -3 >&2
+        warn "Installing without it: provisioned hosts are found by name only (needs OpenSSH 8.5 or newer)."
+        return 0
+    fi
+    warn "Your ssh ($(command -v ssh)) does not accept the ssh-unique-key config block:"
+    echo "$BLOCK_ERROR" | head -5 >&2
+    err "Nothing was installed and $CONFIG_FILE was not changed."
+}
+
+# Existing hosts get their generated files rebuilt BEFORE the config block
+# starts pointing at them, so there is no window in which they are unpinned:
+# the per-host pin files, and the host-key index (rebuilt from scratch, which
+# also retires the old base64-named entries).
+refresh_host_state() {
     (
         # shellcheck source=bin/_ssh-unique-key.inc.sh
         source "$INSTALL_LIB/_ssh-unique-key.inc.sh"
+        rm -rf "$KEY_DIR" "$BASE_DIR/conn"
+        mkdir -p -m 700 "$KEY_DIR"
         count=0
         for dir in "$UUID_DIR"/*/; do
             [ -f "$dir/known_host_keys" ] || continue
-            if write_host_pin "${dir%/}"; then
+            if write_host_pin "${dir%/}" && index_host_keys "${dir%/}"; then
                 count=$((count + 1))
             else
                 warn "Could not write pin files for ${dir%/} (no stored host keys?)."
             fi
         done
-        [ "$count" -eq 0 ] || msg "Refreshed host-key pins for $count existing host(s)."
+        [ "$count" -eq 0 ] || msg "Refreshed host-key pins and index for $count existing host(s)."
     )
+}
+
+# Keys the user's own config lists for every host are also listed for
+# provisioned hosts; IdentityFile entries accumulate and cannot be removed
+# from here. Say so, and say how to keep such a key for ordinary hosts only.
+#
+# Only SHARED keys are worth flagging. A path that contains the host
+# (%h, %n, %k or %C), such as ~/.ssh/keys/%r@%h, names a different file for
+# every host: a provisioned host can only be shown a key made for that same
+# host, which gives nothing away.
+warn_shared_identities() {
+    local link name user extra
+    for link in "$KEYS_DIR"/by-host/*; do
+        [ -L "$link" ] || continue
+        name=$(basename "$link")
+        user=$(find "$link/" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
+        [ -n "$user" ] || continue
+        extra=$(ssh -F "$CONFIG_FILE" -G "$(basename "$user")@$name" 2>/dev/null </dev/null |
+            awk -v k="$KEYS_DIR/" '$1 == "identityfile" {
+                    path = $0; sub(/^identityfile /, "", path)     # whole path: it may contain spaces
+                    if (index(path, k) != 1 && path !~ /%[hnkC]/) print path
+                }')
+        if [ -n "$extra" ]; then
+            warn "Your ssh config also lists these keys for every host:"
+            echo "$extra" | sed 's/^/      /'
+            warn "A provisioned host can be shown them if its own key is refused."
+            warn "To keep a key for ordinary hosts only, list it through the switch instead"
+            warn "(conn/%C.k is ~/.ssh, reachable only when the server is not a provisioned host):"
+            # The exact replacement line, for keys that live under ~/.ssh.
+            echo "$extra" | while IFS= read -r path; do
+                case "$path" in
+                    "~/.ssh/"*)       echo "      IdentityFile \"${KEYS_DIR}/conn/%C.k/${path#\~/.ssh/}\"" ;;
+                    "$HOME/.ssh/"*)   echo "      IdentityFile \"${KEYS_DIR}/conn/%C.k/${path#"$HOME"/.ssh/}\"" ;;
+                    *)                echo "      ($path is outside ~/.ssh and cannot go through the switch)" ;;
+                esac
+            done
+        fi
+        return 0
+    done
+}
+
+remove_config_block() {
+    [ -f "$CONFIG_FILE" ] || return 0
+    grep -qxF -- "$BLOCK_START" "$CONFIG_FILE" || return 0
+    if ! grep -qxF -- "$BLOCK_END" "$CONFIG_FILE"; then
+        warn "$CONFIG_FILE has a damaged ssh-unique-key block; remove it by hand."
+        return 0
+    fi
+    local backup tmp
+    backup="$CONFIG_FILE.sshuk-backup-$(date +%Y%m%d%H%M%S)"
+    cp -p "$CONFIG_FILE" "$backup"
+    tmp=$(mktemp)
+    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" > "$tmp"
+    cat "$tmp" > "$CONFIG_FILE"
+    rm -f "$tmp"
+    msg "Removed the ssh-unique-key block from $CONFIG_FILE (previous version: $backup)."
 }
 
 setup_config() {
     msg "Ensuring directory structure..."
     mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d}
-    refresh_host_pins
+    refresh_host_state
 
     msg "Setting up SSH config..."
     mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"
@@ -123,8 +243,10 @@ setup_config() {
 
     tmp=$(mktemp)
     get_config_block > "$tmp"
-    echo "" >> "$tmp"
-    # Everything outside the old block is kept byte for byte.
+    # A blank line separates a newly added block from what follows; when
+    # replacing, the old block's own separator is already there.
+    [ "$has_start" -eq 1 ] || echo "" >> "$tmp"
+    # Every line outside the old block is kept as it was.
     awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" >> "$tmp"
     # Written in place (not renamed over) so a symlinked config stays a symlink.
     cat "$tmp" > "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
@@ -189,25 +311,36 @@ do_install() {
         if [ -e "$target_link" ] || [ -L "$target_link" ]; then
             rm -f "$target_link"
         fi
-        
+
+        # Sourced includes and the helper ssh runs itself are not commands
+        # for the user's PATH.
+        case "$name" in
+            _*|ssh-unique-key-conn) continue ;;
+        esac
+
         ln -s "$f" "$target_link"
         msg "  Linked $name"
     done
-    
+
     setup_config
+    warn_shared_identities
     msg "Installation complete."
 }
 
 if [ "$MODE" == "uninstall" ]; then
+    # The block first: it names a helper inside the directory removed below,
+    # and a block left behind would make ssh complain on every connection.
+    remove_config_block
+
     warn "Removing symlinks..."
     for f in "$SOURCE_DIR"/*; do
         rm -f "$TARGET_DIR/$(basename "$f")"
     done
-    
+
     warn "Removing installed binaries from $INSTALL_LIB..."
     rm -rf "$INSTALL_LIB"
-    
-    warn "Config and keys were NOT removed."
+
+    warn "Your keys in $KEYS_DIR were NOT removed."
 else
     do_install
 fi

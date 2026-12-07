@@ -1,0 +1,162 @@
+#!/bin/bash
+# ssh-unique-key-conn — connect-time helper, run by ssh itself. Not a user
+# command. It is what lets ssh recognise a provisioned host by its HOST KEY,
+# under any name, and keeps every other host behaving like plain ssh.
+#
+# ~/.ssh/config (the block install.sh writes) calls it twice per connection:
+#
+#   Match final exec "'<store>/bin/ssh-unique-key-conn' reset %C"
+#       Before connecting. Forgets what this connection hash pointed at last
+#       time and notes whether an ssh-agent is running.
+#
+#   KnownHostsCommand "<store>/bin/ssh-unique-key-conn" known %I %K %t %H %n %C
+#       While ssh verifies the server. KnownHostsCommand is the one place ssh
+#       exposes the server's host key (%K) to configuration.
+#
+# `known` decides, from the key the server actually presented:
+#
+#   key is in the store (by-key/<hash>)
+#       Vouch for it under the name being checked, point conn/<%C> at that
+#       host's directory (so IdentityFile conn/%C/%r/identity is the host's
+#       own key), register the name in by-host/ for next time, and leave the
+#       classical keys and the agent unreachable for this connection.
+#
+#   key is not in the store
+#       Say nothing (ssh falls back to known_hosts as usual) and make the
+#       classical keys (conn/<%C>.k -> ~/.ssh) and the user's agent
+#       (conn/<%C>.a -> socket) reachable for this connection only.
+#
+# ssh reads the identity files and opens the agent when it authenticates,
+# which is after this has run — that ordering is what makes the links work.
+#
+# Rules this file keeps (ARCHITECTURE.md §6):
+#   * stdout carries nothing but a known_hosts line built from validated
+#     fields; every failure is silent and exits 0 (ssh then behaves as if the
+#     helper were absent — verification falls to the pin or known_hosts).
+#   * every argument is validated before it touches a path;
+#   * it never vouches for a name that by-host/ registers to another host.
+set -u
+umask 077
+
+K="${0%/bin/*}"                 # installed at <store>/bin/ssh-unique-key-conn
+[ -d "$K/host-uuid" ] || exit 0
+HOME_SSH="${K%/*}"              # the store lives in ~/.ssh
+CONN="$K/conn"
+
+is_hex()  { case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ]; }
+is_b64()  { case "$1" in ''|*[!A-Za-z0-9+/=]*) return 1 ;; esac; [ "${#1}" -le 16384 ]; }
+is_type() { case "$1" in ''|-*|*[!a-zA-Z0-9@._-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
+# %H as ssh looks it up: a name, or "[name]:port".
+is_lookup_host() { case "$1" in ''|-*|*[!]a-zA-Z0-9._:[-]*) return 1 ;; esac; [ "${#1}" -le 300 ]; }
+# Same rule as validate_hostname in _validators.inc.sh.
+is_hostname() {
+    case "$1" in ''|-*|.|..|*[!a-zA-Z0-9.-]*) return 1 ;; esac
+    [ "${#1}" -le 255 ]
+}
+
+key_hash() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s %s' "$1" "$2" | sha256sum | awk '{print $1}'
+    else
+        printf '%s %s' "$1" "$2" | shasum -a 256 | awk '{print $1}'
+    fi
+}
+
+# The agent this user would reach for NAME, ignoring our own config block:
+# a configured IdentityAgent wins, else the SSH_AUTH_SOCK seen at reset time.
+# Prints a socket path, or nothing.
+user_agent_socket() {
+    local name="$1" conn="$2" cfg="$HOME_SSH/config" v=""
+    # Only ask ssh when the user's config could set an agent at all: an
+    # IdentityAgent or Include line that is not one of ours.
+    if [ -f "$cfg" ] && grep -iE '^[[:space:]]*(IdentityAgent|Include)[[:space:]=]' "$cfg" | grep -qvF -- "$K/"; then
+        awk '/^# --- SSH-UNIQUE-KEY START ---$/ {p=1; next} /^# --- SSH-UNIQUE-KEY END ---$/ {p=0; next} !p' \
+            "$cfg" > "$CONN/$conn.c" 2>/dev/null &&
+            v=$(ssh -F "$CONN/$conn.c" -G -- "$name" 2>/dev/null </dev/null | awk '$1 == "identityagent" {print $2; exit}')
+        rm -f "$CONN/$conn.c"
+    fi
+    case "$v" in
+        none) return 0 ;;                          # the user turned the agent off here
+        /*)   printf '%s\n' "$v"; return 0 ;;
+        '~/'*) printf '%s\n' "${HOME_SSH%/*}/${v#\~/}"; return 0 ;;
+    esac
+    # No usable configured agent: the one from the environment, if any.
+    [ -L "$CONN/$conn.e" ] && readlink "$CONN/$conn.e"
+    return 0
+}
+
+case "${1:-}" in
+reset)
+    conn="${2:-}"
+    is_hex "$conn" || exit 0
+    [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
+    rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" "$CONN/$conn.e" 2>/dev/null
+    # Note a running agent now: once ssh applies our IdentityAgent line it
+    # replaces SSH_AUTH_SOCK in its own environment, so `known` cannot see it.
+    if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then
+        ln -sfn "$SSH_AUTH_SOCK" "$CONN/$conn.e" 2>/dev/null
+    fi
+    exit 0
+    ;;
+
+known)
+    reason="${2:-}"; key="${3:-}"; type="${4:-}"; lookup="${5:-}"; name="${6:-}"; conn="${7:-}"
+    # ORDER and ADDRESS invocations carry no key to judge.
+    [ "$reason" = "HOSTNAME" ] || exit 0
+    is_hex "$conn" && is_b64 "$key" && is_type "$type" && is_lookup_host "$lookup" || exit 0
+    [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
+
+    # Where does this NAME already point, if anywhere?
+    registered=""
+    if is_hostname "$name" && { [ -e "$K/by-host/$name" ] || [ -L "$K/by-host/$name" ]; }; then
+        registered=$(cd "$K/by-host/$name" 2>/dev/null && pwd -P) || registered="(unresolvable)"
+    fi
+
+    # Whose KEY is this, if anyone's?
+    dir=""
+    link="$K/by-key/$(key_hash "$type" "$key")"
+    if [ -L "$link" ]; then
+        store=$(cd "$K/host-uuid" 2>/dev/null && pwd -P) || exit 0
+        dir=$(cd "$link" 2>/dev/null && pwd -P) || dir=""
+        case "$dir" in "$store"/?*) ;; *) dir="" ;; esac
+    fi
+
+    if [ -n "$dir" ]; then
+        # A provisioned host. A name registered to a DIFFERENT host stays
+        # pinned to that host: a stored key from elsewhere must not satisfy it.
+        if [ -n "$registered" ] && [ "$registered" != "$dir" ]; then
+            rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
+            exit 0
+        fi
+        rm -f "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
+        ln -sfn "$dir" "$CONN/$conn" 2>/dev/null || exit 0
+        # First time under this name: register it, so the next connection is
+        # pinned by name (pinned.conf) before it even starts.
+        if [ -z "$registered" ] && is_hostname "$name"; then
+            if ln -s "$dir" "$K/by-host/$name" 2>/dev/null; then
+                printf '%s|%s|%s|%s|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-}" "link-name" "$name" \
+                    "Recognised by host key; UUID: ${dir##*/}" >> "$K/history.log" 2>/dev/null
+            fi
+        fi
+        printf '%s %s %s\n' "$lookup" "$type" "$key"
+        exit 0
+    fi
+
+    # Not one of ours.
+    rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
+    # A name the store has registered must reach the host it was registered
+    # for; anything else answering gets neither the classical keys nor the
+    # agent (verification will fail against the pin anyway).
+    [ -z "$registered" ] || exit 0
+    ln -sfn "$HOME_SSH" "$CONN/$conn.k" 2>/dev/null
+    if is_hostname "$name"; then
+        sock=$(user_agent_socket "$name" "$conn")
+        # A unix socket path must fit in sockaddr_un (about 104 bytes).
+        if [ -n "$sock" ] && [ -S "$sock" ] && [ "$(( ${#CONN} + ${#conn} + 3 ))" -le 100 ]; then
+            ln -sfn "$sock" "$CONN/$conn.a" 2>/dev/null
+        fi
+    fi
+    exit 0
+    ;;
+esac
+exit 0

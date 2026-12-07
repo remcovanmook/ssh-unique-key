@@ -74,13 +74,7 @@ if [ -L "$HOST_DIR/$HOST_NAME" ]; then
     rm "$HOST_DIR/$HOST_NAME"
 fi
 
-STORED_KEYS="$CANONICAL/known_host_keys"
-if [ -f "$STORED_KEYS" ]; then
-    cat "$STORED_KEYS" | while read -r l; do
-        B64=$(echo "$l" | awk '{print $3}')
-        if [ -n "$B64" ]; then rm -f "$KEY_DIR/$B64"; fi
-    done
-fi
+unindex_host_keys "$CANONICAL"
 
 # Check for any other aliases
 ALIASES=$(find "$HOST_DIR" -type l -lname "*/$UUID")
