@@ -3,7 +3,8 @@
 Handlers return (status, content_type, body, extra_headers). Every state
 mutation either shells out through subprocess_runner or is a scoped local
 filesystem operation ported from the pre-Phase-1 app; Phase 4 moves the
-remaining local mutations behind bin/ssh-* --json.
+remaining local mutations behind bin/ssh-* --json (deletes already go
+through ssh-del --json).
 """
 import json
 import os
@@ -154,26 +155,63 @@ def api_rotate_upgrade(_req):
     return _bulk_rotation()
 
 
+def _host_names(uuid):
+    """The by-host names that point at host-uuid/UUID, sorted."""
+    names = []
+    if os.path.isdir(HOST_DIR):
+        for name in os.listdir(HOST_DIR):
+            link = os.path.join(HOST_DIR, name)
+            if os.path.islink(link) and os.path.basename(os.readlink(link)) == uuid:
+                names.append(name)
+    return sorted(names)
+
+
+def _is_hostname(name):
+    try:
+        validators.validate_hostname(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _ssh_del(*args):
+    """Run ssh-del --yes --json (the browser has already asked)."""
+    result = run_cli("ssh-del", "--yes", "--json", *args, json_output=True, timeout=120)
+    data = result["data"] if isinstance(result["data"], dict) else {}
+    ok = result["returncode"] == 0 and data.get("ok") is True
+    if not ok:
+        lines = [ln for ln in result["stderr"].splitlines() if ln.strip()]
+        return _json({"ok": False, "error": lines[-1] if lines else "ssh-del failed",
+                      "log": result["stderr"]}, 500)
+    return _json({**data, "log": result["stderr"]})
+
+
 def api_user_delete(req):
+    """Remove the login's key from the server, then delete it locally
+    (ssh-del). The host is named by one of its names; --expect-host makes
+    ssh-del refuse if that name has since come to point elsewhere."""
     try:
         uuid, user = _validated_uuid_user(req)
     except ValueError as e:
         return _err(str(e))
-    user_path = os.path.join(UUID_DIR, uuid, user)
-    if not os.path.isdir(user_path):
+    if not os.path.isdir(os.path.join(UUID_DIR, uuid, user)):
         return _err("not found", 404)
-    shutil.rmtree(user_path)
-    uuid_path = os.path.join(UUID_DIR, uuid)
-    if not any(
-        os.path.isdir(os.path.join(uuid_path, i)) for i in os.listdir(uuid_path)
-    ):
-        shutil.rmtree(uuid_path)
-        if os.path.isdir(HOST_DIR):
-            for name in os.listdir(HOST_DIR):
-                link = os.path.join(HOST_DIR, name)
-                if os.path.islink(link) and os.path.basename(os.readlink(link)) == uuid:
-                    os.unlink(link)
-    return _json({"ok": True})
+    names = [n for n in _host_names(uuid) if _is_hostname(n)]
+    if not names:
+        return _err("This host has no name; delete the login with ssh-del on the command line.", 409)
+    return _ssh_del("--expect-host", uuid, f"{user}@{names[0]}")
+
+
+def api_name_delete(req):
+    """Remove one name from a host (ssh-del --name); its logins are kept."""
+    try:
+        uuid = validators.validate_uuid(req.form.get("uuid", ""))
+        name = validators.validate_hostname(req.form.get("name", ""))
+    except ValueError as e:
+        return _err(str(e))
+    if name not in _host_names(uuid):
+        return _err("not found", 404)
+    return _ssh_del("--expect-host", uuid, "--name", name)
 
 
 # The askpass helper ssh-copy-id runs to get the password. It contains no

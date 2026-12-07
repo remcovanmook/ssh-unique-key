@@ -412,6 +412,9 @@ body.popout-mode #popout-close:hover {
 .host-cell { display: flex; align-items: center; justify-content: space-between; }
 .host-cell .btn-copy { margin-left: 10px; }
 .host-alias { font-weight: bold; padding-bottom: 2px; }
+.host-alias .name-delete { margin-left: 6px; padding: 0 4px; font-size: 1em; opacity: 0; }
+.host-alias:hover .name-delete, .host-alias .name-delete:focus { opacity: 1; }
+.host-alias .name-delete:disabled { cursor: not-allowed; color: #999; }
 .muted-italic { color: #999; font-style: italic; }
 .no-key { color: #ccc; font-style: italic; font-size: 0.8em; }
 .empty-row { text-align: center; color: #777; padding: 20px; }

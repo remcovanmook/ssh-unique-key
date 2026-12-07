@@ -251,7 +251,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 1. **Add `--json` mode to every state-mutating script.** Output an object per significant event to stdout; final line is the result object. Human-readable progress goes to stderr.
 2. **Move standard-template key generation from `handlers.py` to `bin/ssh-template generate-keys --json`.** Today the Python `POST /api/templates` for `standard` type invokes `ssh-keygen` directly, bypassing `log_event`. After this, every state mutation passes through bash and lands in `history.jsonl`.
-3. **Move `/api/user/delete`'s `shutil.rmtree`** to `bin/ssh-del --force --json`. Same rationale.
+3. ~~**Move `/api/user/delete`'s `shutil.rmtree`** to `bin/ssh-del --force --json`.~~ *Done: the UI calls `ssh-del --yes --json --expect-host <uuid>`, which also removes the key from the server; names are removed with `ssh-del --name` (`/api/name/delete`).*
 4. **Move `/api/deploy`'s direct `ssh-copy-id`** into a new `bin/ssh-deploy` that handles the `SSH_ASKPASS` setup and the post-run cleanup. Python becomes a thin caller. `ssh-deploy` must pin via `UserKnownHostsFile` + `StrictHostKeyChecking=yes` like `ssh-new` (Phase 0 task 9) — this retires the last `accept-new`, currently in `lib/ssh-ui.py`.
 5. **Strict WebSocket message validation at handler entry.** Discriminated union on `op`; reject unknown ops; validate every field against the validators from Phase 2.
 
