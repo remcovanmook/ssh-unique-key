@@ -474,12 +474,20 @@ Strict pinning (§6) means a reinstalled or re-keyed server is refused until its
 ### `ssh-del [user@]host`
 
 ```text
-1. ssh-keyscan host (allow failure; fall back to by-host symlink if unreachable)
-2. Resolve UUID
-3. Confirm-prompt; remove host-uuid/UUID/<user>/
-4. If other users remain: stop
-5. Else: remove by-host/<host> symlink and by-key/<each-stored-key> symlinks
-        if no other aliases: confirm-prompt full delete
+1. Validate user and host; resolve the host by its registered name
+   (by-host/<host>), no scan. A hand-made entry: delete locally, stop
+2. Refuse while an identity rotation for the login is unfinished
+3. Show what will happen (key fingerprint, template, whether the host goes
+   too); confirm at a terminal, or --yes
+4. Unless --keep-remote: log in with exactly this key (IdentitiesOnly, no
+   agent, no host-key helper), pinned to known_hosts.pin, and run a constant
+   remote script that removes that one authorized_keys line (key on stdin).
+   Unreachable or refused: say so with the fingerprint left behind; at a
+   terminal ask before deleting locally anyway
+5. Delete host-uuid/UUID/<user>/ (a template-linked login: the links only)
+6. No other logins on the host: remove every by-host name pointing at it,
+   its by-key entries, and the host directory
+7. log_event delete-user (whether the server removal happened), delete-host
 ```
 
 ---
