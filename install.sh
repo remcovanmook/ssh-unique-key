@@ -300,7 +300,7 @@ do_install() {
     msg "Installing scripts to stable location $INSTALL_LIB..."
     # `mkdir -p -m 700 a/b` gives 700 to b only, so the store itself is made
     # (and, for stores created by earlier versions, corrected) explicitly.
-    # tmp/ holds the web UI's short-lived askpass and pin files.
+    # tmp/ holds short-lived working files.
     mkdir -p "$KEYS_DIR" && chmod 700 "$KEYS_DIR"
     [ -d "$KEYS_DIR/tmp" ] && chmod 700 "$KEYS_DIR/tmp"
     mkdir -p -m 700 "$INSTALL_LIB"

@@ -586,7 +586,6 @@ The web UI is **stdlib-only Python** (post-refactor) plus **vendored JavaScript*
 | `/api/rotate/plan` | GET | Shell out to `ssh-user-rotate --all --upgrade --dry-run --json` |
 | `/api/rotate/upgrade` | POST | Shell out to `ssh-user-rotate --all --upgrade --json` |
 | `/api/user/delete` | POST | Shell out to `ssh-del --force --json` |
-| `/api/deploy` | POST | Shell out to `ssh-copy-id` (no in-Python ssh-copy-id path) |
 | `/ws` | GET (Upgrade) | WebSocket for PTY-backed flows |
 | `/favicon.ico`, `/robots.txt` | GET | Trivial responses |
 
@@ -618,8 +617,8 @@ Every place untrusted data enters the system. Every entry goes through `lib/ssh_
 | 2 | `template` name | `validate_template_name` | `^[a-zA-Z0-9_-]+$`, max 64 |
 | 3 | `key_comment` | `validate_key_comment` | `^[a-zA-Z0-9 ._@-]+$`, max 128 |
 | 4 | `comment` text (for `--comment`) | `validate_comment_text` | length-bounded; written to `notice.txt`, never interpolated (W2 fix) |
-| 5 | `target_host` (deploy) | `validate_hostname` | `^[a-zA-Z0-9.-]+(:[0-9]+)?$` |
-| 6 | `password` (deploy) | ≤ 1024 characters, single line | never written to disk: a constant `SSH_ASKPASS` helper (no secret in it; `$XDG_RUNTIME_DIR` when private, else `~/.ssh/unique_keys/tmp` at 0700, created `O_EXCL`/`O_NOFOLLOW`, removed in `finally`) prints `$SSHUK_ASKPASS_PASSWORD`, which is set only in that one `ssh-copy-id` process's environment |
+| 5 | host name (`/api/name/delete`) | `validate_hostname` | `^[a-zA-Z0-9.-]+(:[0-9]+)?$` |
+| 6 | *(removed)* | — | The web UI no longer accepts a password: `/api/deploy` was removed in Phase 4. Password-based key setup happens in `ssh-new`, in the UI's terminal, where `ssh-copy-id` prompts directly |
 | 7 | `uuid` in API routes | `validate_uuid` | strict `^[a-f0-9]{64}$` (was `os.path.basename` only) |
 | 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints. Limits (`lib/ssh_ui/limits.py`): 30 upgrades per minute, 8 sessions at once, 400 messages per 2 s per session, 64 KiB per frame |
 | 9 | Inbound URL `?token=...` | `hmac.compare_digest` | |
