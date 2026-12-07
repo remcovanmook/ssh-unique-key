@@ -250,7 +250,9 @@ Per connection, keyed by `%C` (ssh's hash of local host, remote host, port, user
       by-key/h exists, inside host-uuid/  →  PROVISIONED HOST
           name registered to a different host?  → say nothing, fill nothing
           else  slot 1 → that host's key for user %r; no other slot, no agent
-                register the name in by-host/ if it was not (history: link-name)
+                register the name in by-host/ if it was not (history: link-name;
+                `ssh-del --name` undoes it, so a removed name that still
+                reaches this host comes back on the next connection)
                 print "<%H> <type> <key>"    (vouch for the key under this name)
       otherwise                            →  NOT OURS
           name registered in by-host/?       → fill nothing
