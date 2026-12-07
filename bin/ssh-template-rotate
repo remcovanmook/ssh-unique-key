@@ -1,10 +1,248 @@
 #!/bin/bash
-# Stub. The original ssh-template-rotate called helper functions that were
-# never defined anywhere and was unrunnable as shipped (ARCHITECTURE.md W9
-# lists them). Rather than ship broken code, it is disabled until it is
-# rebuilt from scratch in REFACTOR.md Phase 5.
-set -e
-echo "ssh-template-rotate is not available: the shipped implementation was" >&2
-echo "broken and has been removed. It will be rebuilt in refactor Phase 5" >&2
-echo "(see REFACTOR.md)." >&2
-exit 1
+# ssh-template-rotate — replace a template's keys on every server that uses
+# them, all or nothing.
+#
+# A template key is shared by every login linked to it (their identity is a
+# symlink into templates/<name>/), and a login works only while its server
+# accepts the template's CURRENT key. So:
+#
+#   1. new keys are generated in templates/<name>/.next/ (the old public keys
+#      are copied there too, for the journal);
+#   2. each new key is installed on every linked server, authenticating with
+#      the current key, and a login with the new key must be accepted by
+#      fingerprint;
+#   3. only if EVERY server passed: the old key is removed from each server
+#      (authenticating with the new one), then the template's files are
+#      swapped — every linked login moves to the new key at that moment;
+#   4. if any server failed in step 2: the new key is removed again from the
+#      servers that took it, .next/ is deleted, nothing has changed.
+#
+# .next/PHASE is the journal. "installed": the old keys are still valid
+# everywhere, so an interrupted run is rolled back. "retiring": old keys may
+# already be gone, so an interrupted run is FINISHED, never rolled back
+# (rolling back then would leave servers accepting neither key).
+#
+# Hardware-key and OpenPubKey templates are refused: those need a new
+# physical key or a new sign-in, not a generated key.
+#
+# Every connection: only the one key (-i, IdentitiesOnly, no agent, no
+# host-key helper), pinned to the host's known_hosts.pin. Remote edits are the
+# shared constant scripts (REMOTE_ADD / REMOTE_REMOVE / REMOTE_DEL), key on
+# stdin. Written for /bin/bash 3.2; no `set -e`, every step is checked.
+set -u
+umask 077
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
+# shellcheck source=./_ssh-unique-key.inc.sh
+source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: ssh-template-rotate [options] <template>
+
+Replaces a template's keys on every server whose logins are linked to it.
+All or nothing: the old key is removed only once every server has accepted
+the new one; if any server fails, nothing changes.
+
+Options:
+  --dry-run       List the logins that would be rotated; change nothing
+  --yes           Do not ask for confirmation
+  -v, --verbose   Enable verbose output
+  -h, --help      Show this help message
+  -V, --version   Show version information
+EOF
+    exit "${1:-0}"
+}
+
+DRY_RUN=0; ASSUME_YES=0; POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+[ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+NAME=$(validate_template_name "${POSITIONAL[0]}") || exit 1
+T="$TEMPLATE_DIR/$NAME"
+[ -d "$T" ] && [ ! -L "$T" ] || err "No template named $NAME."
+TP=$(cd "$T" && pwd -P)
+NEXT="$T/.next"
+
+if [ -f "$T/.type" ] && [ "$(cat "$T/.type")" = "opk" ]; then
+    err "$NAME is an OpenPubKey template: its certificate comes from your identity provider. Refresh it with: ssh-template generate-opk $NAME"
+fi
+if ls "$T"/id_*_sk >/dev/null 2>&1; then
+    err "$NAME holds a hardware key: rotating it means a new physical key. Create one with ssh-template generate-sk on a new template, then re-provision the hosts."
+fi
+KEYS=()
+for f in "$T"/id_*; do
+    [ -f "$f" ] && [ -f "$f.pub" ] || continue
+    case "$(basename "$f")" in id_ed25519|id_ecdsa|id_rsa) KEYS+=("$(basename "$f")") ;; esac
+done
+[ "${#KEYS[@]}" -gt 0 ] || err "$NAME has no keys to rotate."
+
+# --- One rotation at a time ----------------------------------------------------
+LOCK="$T/.rotate.lock"; LOCK_HELD=0
+trap '[ "$LOCK_HELD" -eq 1 ] && rm -rf "$LOCK"' EXIT
+if [ "$DRY_RUN" -eq 0 ]; then
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        pid=$(cat "$LOCK/pid" 2>/dev/null); case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+        if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then err "Another rotation of $NAME is running."; fi
+        rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || err "Cannot lock $T."
+    fi
+    echo "$$" > "$LOCK/pid"; LOCK_HELD=1
+fi
+
+# --- Which logins use this template? ---------------------------------------------
+# One line per login: <host dir> TAB <user> TAB <key file> TAB <host name>
+LOGINS=()
+for d in "$UUID_DIR"/*/; do
+    d=${d%/}; is_valid_uuid "$(basename "$d")" || continue
+    for ud in "$d"/*/; do
+        [ -d "$ud" ] && [ ! -L "${ud%/}" ] || continue
+        ud=${ud%/}; u=$(basename "$ud"); is_valid_user "$u" || continue
+        id="$ud/identity"; [ -L "$id" ] || continue
+        t=$(readlink "$id")
+        tdir=$(cd "$ud" && cd "$(dirname "$t")" 2>/dev/null && pwd -P) || continue
+        [ "$tdir" = "$TP" ] || continue
+        kf=$(basename "$t")
+        name=$(host_names "$(basename "$d")" | head -1)
+        LOGINS+=("$d	$u	$kf	$name")
+    done
+done
+[ "${#LOGINS[@]}" -gt 0 ] || info "No logins are linked to $NAME; only its keys are replaced."
+
+echo "Template $NAME: ${#LOGINS[@]} linked login(s)" >&2
+for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
+    IFS=$'\t' read -r d u kf name <<< "$l"
+    printf '  %-40s %s\n' "$u@${name:-(no name: host ${d##*/})}" "${kf#id_}" >&2
+    [ -n "$name" ] || err "A linked host has no name to connect to; give it one (ssh-new) or remove the login (ssh-del). Nothing was changed."
+done
+if [ "$DRY_RUN" -eq 1 ]; then info "Dry run: nothing changed."; exit 0; fi
+
+ssh_config_args
+# sshc [-v] HOSTDIR KEYFILE TARGET REMOTE-COMMAND… — one key, pinned,
+# nothing else. -v (ssh's verbose output, for accepts) must come before the
+# target: everything after it is the remote command.
+sshc() {
+    local verbose=()
+    if [ "$1" = "-v" ]; then verbose=(-v); shift; fi
+    local dir="$1" key="$2" target="$3"; shift 3
+    ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} ${verbose[@]+"${verbose[@]}"} -i "$key" -o IdentitiesOnly=yes -o IdentityAgent=none \
+        -o KnownHostsCommand=none -o BatchMode=yes -o ConnectTimeout=10 \
+        -o ControlMaster=no -o ControlPath=none \
+        -o UserKnownHostsFile="$dir/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null \
+        -o StrictHostKeyChecking=yes -- "$target" "$@"
+}
+# accepts HOSTDIR KEYFILE TARGET — the server accepts exactly this key.
+accepts() {
+    local fp
+    fp=$(ssh-keygen -l -f "$2.pub" 2>/dev/null | awk '{print $2}') || return 1
+    sshc -v "$1" "$2" "$3" true 2>&1 </dev/null |
+        awk -v fp="$fp" '/Server accepts key:/ { for (i = 1; i <= NF; i++) if ($i == fp) ok = 1 } END { exit !ok }'
+}
+blob() { awk 'NR==1 {print $1" "$2}' "$1"; }
+
+# rollback — remove the new keys from every server that may have them, with
+# the current (old) key, and forget the attempt. Only valid in phase
+# "installed", where the old key still works everywhere.
+rollback() {
+    local l d u kf name
+    for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
+        IFS=$'\t' read -r d u kf name <<< "$l"
+        [ -f "$NEXT/$kf.pub" ] || continue
+        blob "$NEXT/$kf.pub" | sshc "$d" "$T/$kf" "$u@$name" "exec sh -c '$REMOTE_DEL'" >/dev/null 2>&1 ||
+            warn "Could not remove the unused new key from $u@$name: $(ssh-keygen -l -f "$NEXT/$kf.pub" | awk '{print $2}')"
+    done
+    rm -rf "$NEXT"
+}
+
+# --- Finish or undo an interrupted run ---------------------------------------------
+PHASE=""
+if [ -d "$NEXT" ]; then
+    PHASE=$(cat "$NEXT/PHASE" 2>/dev/null)
+    if [ "$PHASE" = "retiring" ]; then
+        info "Finishing an interrupted rotation of $NAME (old keys may already be gone)..."
+    else
+        info "Undoing an interrupted rotation of $NAME (old keys still valid)..."
+        rollback
+        PHASE=""
+    fi
+fi
+
+if [ -z "$PHASE" ]; then
+    if [ "$ASSUME_YES" -eq 0 ]; then
+        [ -t 0 ] || err "Confirmation needed: run it at a terminal, or pass --yes. Nothing was changed."
+        read -r -p "Rotate the keys of $NAME on these servers? (y/N) " a
+        [ "$a" = "y" ] || [ "$a" = "Y" ] || { info "Nothing changed."; exit 1; }
+    fi
+    # --- 1. New keys ---------------------------------------------------------------
+    mkdir -m 700 "$NEXT" || err "Cannot create $NEXT."
+    echo installed > "$NEXT/PHASE"
+    mkdir -m 700 "$NEXT/old"
+    for kf in "${KEYS[@]}"; do
+        cp -p "$T/$kf.pub" "$NEXT/old/$kf.pub" || { rollback; err "Cannot record the old keys."; }
+        case "$kf" in
+            id_rsa) ssh-keygen -q -t rsa -b 4096 -N "" -C "$NAME" -f "$NEXT/$kf" >/dev/null ;;
+            *)      ssh-keygen -q -t "${kf#id_}" -N "" -C "$NAME" -f "$NEXT/$kf" >/dev/null ;;
+        esac
+        [ -f "$NEXT/$kf" ] && [ -f "$NEXT/$kf.pub" ] || { rollback; err "ssh-keygen failed; nothing changed."; }
+    done
+
+    # --- 2. Install and prove, everywhere --------------------------------------------
+    FAILED=""
+    for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
+        IFS=$'\t' read -r d u kf name <<< "$l"
+        info "Installing the new key on $u@$name..."
+        if ! sshc "$d" "$T/$kf" "$u@$name" "exec sh -c '$REMOTE_ADD'" < "$NEXT/$kf.pub" >/dev/null 2>&1; then
+            FAILED="$FAILED $u@$name(could not log in with the current key)"; continue
+        fi
+        accepts "$d" "$NEXT/$kf" "$u@$name" </dev/null || FAILED="$FAILED $u@$name(new key not accepted)"
+    done
+    if [ -n "$FAILED" ]; then
+        warn "Not every server took the new key:$FAILED"
+        info "Removing the new key again from the servers that took it..."
+        rollback
+        err "Rotation of $NAME abandoned; the template and every server are as before. Fix or remove the logins above, then run it again."
+    fi
+    echo retiring > "$NEXT/PHASE"
+fi
+
+# --- 3. Retire the old key everywhere, then swap -------------------------------------
+PARTIAL=""
+for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
+    IFS=$'\t' read -r d u kf name <<< "$l"
+    newkey="$NEXT/$kf"; [ -f "$newkey" ] || newkey="$T/$kf"          # swapped already
+    [ -f "$NEXT/old/$kf.pub" ] || continue
+    info "Removing the old key from $u@$name..."
+    if ! printf '%s\n%s\n' "$(blob "$NEXT/old/$kf.pub")" "$(blob "$newkey.pub")" |
+        sshc "$d" "$newkey" "$u@$name" "exec sh -c '$REMOTE_REMOVE'" >/dev/null 2>&1; then
+        PARTIAL="$PARTIAL $u@$name"
+        warn "The old key is still authorized on $u@$name; remove it by hand: $(ssh-keygen -l -f "$NEXT/old/$kf.pub" | awk '{print $2}')"
+    fi
+done
+for kf in "${KEYS[@]}"; do
+    if [ -f "$NEXT/$kf" ]; then mv -f "$NEXT/$kf" "$T/$kf" || err "Swap of $kf failed; run ssh-template-rotate $NAME again to finish."; fi
+    if [ -f "$NEXT/$kf.pub" ]; then mv -f "$NEXT/$kf.pub" "$T/$kf.pub" || err "Swap of $kf.pub failed; run ssh-template-rotate $NAME again to finish."; fi
+    chmod 600 "$T/$kf"; chmod 644 "$T/$kf.pub"
+done
+rm -rf "$NEXT"
+
+log_event "template-rotate" "$NAME" "${#LOGINS[@]} login(s); keys: ${KEYS[*]}${PARTIAL:+; old key left on:$PARTIAL}"
+info "Rotated $NAME: ${#LOGINS[@]} login(s) now use the new key."
+if [ -n "$PARTIAL" ]; then
+    warn "The old key could not be removed from:$PARTIAL"
+    exit 3
+fi
+exit 0

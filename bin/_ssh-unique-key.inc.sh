@@ -6,6 +6,10 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     exit 1
 fi
 
+# --- Validators (the twin of lib/ssh_ui/validators.py) ---
+# shellcheck source=./_validators.inc.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_validators.inc.sh"
+
 # --- Version ---
 SSHK_VERSION="260108-01"
 
@@ -68,17 +72,7 @@ ensure_base_dirs() {
     fi
 }
 
-get_host_from_arg() { echo "$1" | sed 's/.*@//'; }
-get_user_from_arg() { if [[ "$1" == *"@"* ]]; then echo "$1" | sed 's/@.*//'; else echo "$USER"; fi; }
 
-get_uuid_path_from_host() {
-    local LINK_PATH="$HOST_DIR/$1"
-    if [ ! -L "$LINK_PATH" ]; then return 1; fi
-    local REAL_PATH
-    REAL_PATH=$(cd "$HOST_DIR" && readlink -f "$LINK_PATH")
-    if [ ! -d "$REAL_PATH" ]; then err "Symlink broken for '$1'."; fi
-    echo "$REAL_PATH"
-}
 
 # --- Stored host keys ---
 # stored_host_keys FILE -> one "<type> <base64>" line per stored key.
@@ -177,13 +171,6 @@ EOF
 }
 
 # --- Scan & Auth Functions ---
-get_full_host_scan() {
-    local DATA
-    debug "Running ssh-keyscan on $1..."
-    DATA=$(ssh-keyscan "$1" 2>/dev/null | grep -v "^#")
-    if [ -z "$DATA" ]; then return 1; fi
-    echo "$DATA"
-}
 
 get_host_uuid_from_scan_data() {
     local DATA="$1"
@@ -453,14 +440,6 @@ nested_host_links() {
 # else. No user text is ever written into a config line (W2).
 NOTICE_MARK="# ssh-unique-key notice: shows notice.txt before connecting (ssh-new --comment)"
 
-# validate_notice_text TEXT — one line, at most 300 characters, no control
-# characters.
-is_valid_notice_text() {
-    local LC_ALL=C
-    [ -n "$1" ] && [ "${#1}" -le 300 ] || return 1
-    case "$1" in *[[:cntrl:]]*) return 1 ;; esac
-    return 0
-}
 
 # remove_host_notice_lines FILE — drop our notice lines (current and the old
 # interpolated style) from a host config, keeping everything else.
@@ -511,3 +490,21 @@ convert_old_notice() {
         remove_host_notice_lines "$dir/config" && echo 1
     fi
 }
+
+# --- Remote authorized_keys edits ---------------------------------------------
+# Constants, run on the server as: exec sh -c '<script>'. Single line and free
+# of single quotes so they survive any login shell; input arrives on stdin
+# only, so nothing is ever interpolated into a remote command.
+#
+# REMOTE_ADD: stdin = one authorized_keys line. Idempotent.
+# shellcheck disable=SC2016
+REMOTE_ADD='umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" || exit 2; IFS= read -r k; [ -n "$k" ] || exit 2; touch "$f" || exit 2; if grep -qxF -- "$k" "$f"; then exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 2; fi; printf "%s\n" "$k" >> "$f" || exit 2'
+# REMOTE_REMOVE: stdin line 1 = "<type> <base64>" to remove, line 2 = one that
+# MUST still be present afterwards. Exits 3 and changes nothing if the result
+# would not contain the key to keep.
+# shellcheck disable=SC2016
+REMOTE_REMOVE='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r old; IFS= read -r keep; [ -n "$old" ] || exit 2; [ -n "$keep" ] || exit 2; [ -f "$f" ] || exit 2; t="$f.rotate.$$"; grep -vF -- "$old" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; grep -qF -- "$keep" "$t" || { rm -f "$t"; exit 3; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
+# REMOTE_DEL: stdin = "<type> <base64>" to remove. Exits 0 when the key is gone
+# (or was not there), 2 on failure.
+# shellcheck disable=SC2016
+REMOTE_DEL='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r k; [ -n "$k" ] || exit 2; [ -f "$f" ] || exit 0; grep -qF -- "$k" "$f" || exit 0; t="$f.del.$$"; grep -vF -- "$k" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'

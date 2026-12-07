@@ -145,6 +145,28 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Phase 2 — Security hardening of the new surface (~1-2 weeks)
 
+> **Status: COMPLETE (2026-12-07, branch `feat/phase2-hardening`).** All exit
+> gates hold:
+> - one validator set per language (`bin/_validators.inc.sh`, which the shared
+>   include now loads for every command, and `lib/ssh_ui/validators.py`),
+>   with identical function sets, both tested against
+>   `tests/validators/corpus.tsv` (125 rows, including control characters,
+>   invalid UTF-8, bidi controls and NUL for Python);
+> - every CLI input validated before anything happens: `ssh-new` (user, host,
+>   template, key comment, notice), `ssh-template` (names, OpenPubKey issuer,
+>   now passed to `opkssh` as one argument), `ssh-history`. Four unused helpers
+>   that parsed arguments unvalidated were removed;
+> - `git grep "re.match\|isalnum" lib/ssh_ui/` is empty;
+> - the three injection vectors are regression tests: `--comment` (W2),
+>   a host containing `$(...)`, a template name with `../`.
+>
+> Beyond the plan: the deploy password never touches disk (constant askpass
+> helper, the password only in that `ssh-copy-id` process's environment;
+> `$XDG_RUNTIME_DIR` when private, else the store's `tmp/` at 0700), and the
+> deploy is pinned to the host's own `known_hosts.pin`. WebSocket limits:
+> 30 upgrades per minute, 8 sessions at once, 400 messages per 2 seconds per
+> session (closed with 1008). Tasks 5 and 7 were already done in Phase 1.
+
 **Goal:** every input crossing a trust boundary goes through *one* validator per language. Bash and Python validators are tested against the same golden corpus.
 
 ### Tasks (Phase 2)
@@ -331,7 +353,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > double; `tests/manual/rotation.md` is the real-host checklist.
 >
 > `ssh-rotate` (re-pinning a host whose *host* keys changed) has since been
-> rebuilt too (see "Host-key change" below). Still Phase 5: `ssh-template-rotate`.
+> rebuilt too (see "Host-key change" below), and `ssh-template-rotate` after it.
 
 ---
 
@@ -342,7 +364,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 ### Tasks (Phase 5)
 
 1. ~~**Rebuild [`ssh-rotate`](bin/ssh-rotate)**~~ *Done ahead of the phase (see "Host-key change" above).*
-2. **Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)** using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
+2. ~~**Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)**~~ *Done: all-or-nothing rotation with a journal (ARCHITECTURE.md §7).* using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
 3. **Audit every script for `set -e` correctness.** Pipelines, `read` inside `while`, `grep | true`. Verify each script's intended behaviour on partial failures.
 4. *`ssh-conf` done (exact, case-insensitive keyword match in awk; value checked by `ssh -G` before an atomic write).* **Replace `sed -i.bak` patterns with structured config helpers.** `config-set <file> <key> <value>` that reads → parses → writes atomically. Defeats the regex-escape minefield in [`ssh-conf`](bin/ssh-conf).
 5. **Convert `cat file | while read l` to `while read l < file`.** Avoids subshell-variable-scoping pitfall.

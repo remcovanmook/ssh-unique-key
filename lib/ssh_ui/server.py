@@ -10,7 +10,7 @@ import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import HOST, UI_DIR, auth, handlers, terminal, ws
+from . import HOST, UI_DIR, auth, handlers, limits, terminal, ws
 from .validators import validate_term_id
 
 SECURITY_HEADERS = [
@@ -164,6 +164,12 @@ class UIRequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             self._respond(400, TEXT, "Invalid term_id")
             return
+        if not limits.UPGRADES.allow():
+            self._respond(429, TEXT, "Too many WebSocket connections; try again shortly")
+            return
+        if not limits.SESSIONS.acquire():
+            self._respond(503, TEXT, "Too many terminal sessions open")
+            return
 
         self.send_response(101, "Switching Protocols")
         self.send_header("Upgrade", "websocket")
@@ -181,6 +187,7 @@ class UIRequestHandler(BaseHTTPRequestHandler):
             code = e.code if isinstance(e, ws.ProtocolError) else ws.CLOSE_NORMAL
             websocket.close(code)
         finally:
+            limits.SESSIONS.release()
             self.close_connection = True
 
     do_GET = do_POST = do_DELETE = _dispatch
