@@ -159,6 +159,20 @@ check "name registered now" [ -L "$K/by-host/manual.test" ]
 out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@manual.test" 'echo LOGGED-IN' 2>&1 </dev/null)
 check "plain ssh logs in" grep -q '^LOGGED-IN' <<<"$out"
 
+CASE="ssh-new --comment / --no-comment"
+DD=$(cd "$K/by-host/direct.test" && pwd -P)
+out=$(ssh-new --no-connect --comment 'Prod box: "be careful" $(nothing) #' "$ME@direct.test" 2>&1 </dev/null); st=$?
+check "exit 0" [ "$st" -eq 0 ]
+check "notice stored as text" grep -qxF 'Note: Prod box: "be careful" $(nothing) #' "$DD/notice.txt"
+err=$(ssh -F "$HOME/.ssh/config" -G "$ME@direct.test" 2>&1 >/dev/null </dev/null)
+check "ssh shows it, once" [ "$(grep -cF 'Note: Prod box: "be careful"' <<<"$err")" -eq 1 ]
+out=$(ssh-new --no-connect --comment $'two\nlines' "$ME@direct.test" 2>&1 </dev/null); st=$?
+check "a multi-line comment is refused" [ "$st" -ne 0 ]
+check "and the notice is unchanged" grep -qF 'Prod box' "$DD/notice.txt"
+out=$(ssh-new --no-connect --no-comment "$ME@direct.test" 2>&1 </dev/null); st=$?
+check "--no-comment: exit 0" [ "$st" -eq 0 ]
+refute "--no-comment removed the notice" [ -e "$DD/notice.txt" ]
+
 CASE="no scan files left behind"
 refute "scan or pin temp files" ls "$K"/tmp/scan.* "$K"/tmp/pin.*
 

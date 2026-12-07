@@ -52,7 +52,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 ### Known weaknesses (tracked for fix; details in `REFACTOR.md`)
 
 - **W1: UUID stability under partial scans.** Host UUID is `sha256(best-key)` selected from a sort of the full `ssh-keyscan` output. If a scan returns a subset of the host's keys, the "best" key may differ and the UUID changes — appearing as a new identity. The diff check in `ssh-new` catches this and aborts loudly, but the design is brittle.
-- **W2: Comment / config injection via `--comment`.** The `ssh-new --comment` text is interpolated into a `Match host %h exec "..."` line. Sanitisation strips single quotes and backslashes; the surface area is fragile and per-call. Should be replaced with a structured config writer that writes the text to a separate file and `cat`s it.
+- **W2: `--comment` text inside a config line.** *(Resolved.)* The `ssh-new --comment` text was interpolated into a `Match host %h exec "echo -e '…'"` line, filtered only by stripping single quotes and backslashes. In practice no command could be injected — `Match host %h` never matches, because ssh does not expand `%h` in a host pattern, so the `exec` never ran — but for the same reason the notice was never shown, and a double quote in the text broke the line, after which ssh refused every connection to the host. The text now lives in `<host dir>/notice.txt` (one line, ≤ 300 characters, no control characters, mode 0600) and the config carries a constant `Match !final exec "cat '<host dir>/notice.txt' >&2"` that names the file and nothing else (`!final`: shown once; on a final pass `%h` in the block's `Include` is already the `HostName`, so the file may not be read again). `install.sh` converts old lines; `ssh-doctor` flags any left. `ssh-new --no-comment` removes a notice.
 - **W3: Triple command-construction.** The same operations are assembled three times: bash CLI argv, Python `subprocess.run` argv, shell-script strings in `launch_terminal_script`. Three opportunities for inconsistent escaping.
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
@@ -361,9 +361,9 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
           ssh-keygen, picking type by host capability (ed25519 > ecdsa > rsa); rsa -b 4096
  8. Emit host-uuid/UUID/config (with template Include if applicable)
  9. If --legacy: append legacy KexAlgorithms/Ciphers stanza
-10. If --comment: write text to host-uuid/UUID/notice.txt; emit
-       Match host %h exec "cat ~/.ssh/unique_keys/host-uuid/UUID/notice.txt"
-    No interpolation of user text into the config file (W2 fix).
+10. If --comment: write the text to host-uuid/UUID/notice.txt; emit the
+    constant line  Match !final exec "cat '<host dir>/notice.txt' >&2"
+    (--no-comment removes both). No user text in the config file (W2).
 11. write_host_pin: generate known_hosts.pin and pinned.conf (§6)
 12. Install the key (unless --no-connect or cert-only auth), every
     connection pinned to host-uuid/UUID/known_hosts.pin:

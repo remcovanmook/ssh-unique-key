@@ -173,6 +173,9 @@ else
         fi
         host_pin_current "$d" || fail "$label: pin files missing or out of date, so the host is not verified" "$REINSTALL"
         [ -e "$d/trusted.conf" ] && N_TRUSTED=$((N_TRUSTED + 1))
+        if grep -q '^Match host %h exec "echo -e ' "$d/config" 2>/dev/null; then
+            fail "$label: its --comment notice is built into a shell command in its config" "$REINSTALL (moves it into notice.txt)"
+        fi
         [ -n "$(nested_host_links "$d")" ] && N_STRAY=$((N_STRAY + 1))
         case "$(file_mode "$d")" in *00) ;; *) fail "$label: host directory is readable by others" "chmod 700 '$d'" ;; esac
 

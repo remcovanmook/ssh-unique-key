@@ -154,7 +154,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
    - Each function: takes a string, returns the string unchanged on success, `err`s (bash) or raises (Python) on failure. No silent transformation.
 2. **Golden corpus.** `tests/validators/inputs.tsv` — `<validator>\t<input>\t<expect: accept|reject>` triples covering: nominal input, leading/trailing whitespace, embedded newlines, NUL bytes, shell metacharacters, very long strings, Unicode tricky cases (RTL override, zero-width joiner). Tests in both bash (`bats`) and Python (`unittest`) load the corpus and verify both languages agree.
 3. **Route every endpoint through the validators.** Replace the ad-hoc `re.match` / `"".join(c for c in name if ...)` calls in `handlers.py`. Replace the per-script regex sanitisers in the bash CLI with `validate_*` calls.
-4. **Structured config emitter for `--comment`** (W2 closed). Write the comment text to `host-uuid/UUID/notice.txt`; the config line becomes `Match host %h exec "cat ~/.ssh/unique_keys/host-uuid/UUID/notice.txt"`. No interpolation of user text.
+4. *Done ahead of the phase (W2 closed; see ARCHITECTURE.md W2).* **Structured config emitter for `--comment`**. Write the comment text to `host-uuid/UUID/notice.txt`; the config line becomes `Match host %h exec "cat ~/.ssh/unique_keys/host-uuid/UUID/notice.txt"`. No interpolation of user text.
 5. **`hmac.compare_digest` everywhere a token is compared.** Currently `token == AUTH_TOKEN`; replace with constant-time compare. (Minor, but cheap.)
 6. **`/deploy` password handling.** Move temp `SSH_ASKPASS` script creation into `$XDG_RUNTIME_DIR` when present (memory-backed on Linux), else into `~/.ssh/unique_keys/tmp` with 0700. `os.O_CREAT | os.O_EXCL | O_NOFOLLOW` to defeat races. Delete in a `finally` block, not after a bare success path.
 7. **CSP, X-Content-Type-Options, X-Frame-Options.** Add `nosniff` and `DENY` headers to every response.
@@ -213,9 +213,27 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
+## Usability and hardening round (2026-12-07)
+
+> **Status: COMPLETE (merged).** From the usability review, each its own PR:
+> encrypted backups and untrusted-archive restore (#8, W14); `ssh-new`
+> following ssh's route to the host, reliable key install, refusing
+> re-keyed names (#9, W15–W17); connect-time identity slots matching plain
+> ssh, no "no such identity" noise (#10); `ssh-del` removing the key from the
+> server (#11); `-v`/`-V`, bulk-rotation confirmation, `ssh-conf` and
+> `ssh-history` fixes (#12); installer PATH check and next steps (#13);
+> manual key-install instructions when `ssh-copy-id` cannot (#14);
+> `--comment` notices stored as data (W2).
+>
+> Still open from the review, waiting on decisions: a single entry command
+> with subcommands, an `adopt` command for hosts on shared keys, and web UI
+> improvements (search, key age, rotation progress, labelled actions).
+
+---
+
 ## Inventory and health check: `ssh-list`, `ssh-doctor` (2026-12-07)
 
-> **Status: BUILT, on branch `feat/list-doctor`; not yet merged.**
+> **Status: COMPLETE (merged, PR #7).**
 > `ssh-list` shows every host with its names and, per user, key type, age
 > and what needs attention (`--weak`, `--json`, `ssh-list <host>` for
 > detail). `ssh-doctor` checks the ssh client, the config block and the
@@ -236,7 +254,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Host-key change: `ssh-rotate` (2026-12-07)
 
-> **Status: BUILT, on branch `feat/ssh-rotate`; not yet merged.** With every
+> **Status: COMPLETE (merged, PR #6).** With every
 > provisioned host strictly pinned, a reinstalled server was refused with no
 > way forward but editing the store by hand. `ssh-rotate <host>` scans the
 > host where ssh would reach it, shows removed/added/unchanged keys with
@@ -255,7 +273,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Connect-time lookup by host key (2026-12-07)
 
-> **Status: BUILT, on branch `fix/pin-legacy-host-keys`; not yet merged.**
+> **Status: COMPLETE (merged, PR #5; slot rework PR #10).**
 > Restores what the `%K` block was meant to do, by the one route ssh
 > supports: `bin/ssh-unique-key-conn`, run as `KnownHostsCommand`, recognises
 > a provisioned host by its host key under any name, selects that host's own
@@ -282,7 +300,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Config block without `%K` (landed 2026-12-07)
 
-> **Status: COMPLETE (branch `fix/config-block-pinning`).** Closes W11. The
+> **Status: COMPLETE (merged, PR #4).** Closes W11. The
 > installer's `~/.ssh/config` block used `%K` in `Include`, which OpenSSH
 > rejects as a fatal parse error — a fresh install broke every `ssh` command.
 > The block is now three `Include` lines using only `%h`; each host's
@@ -299,7 +317,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Identity-key rotation engine (landed ahead of Phase 5)
 
-> **Status: COMPLETE (2026-12-07, branch `feat/key-rotation`).** `ssh-user-rotate`
+> **Status: COMPLETE (2026-12-07, merged, PR #3).** `ssh-user-rotate`
 > is rebuilt as the rotation engine: single identity, per host (`--host`), or
 > everything (`--all`), moving each key to the strongest type the host accepts,
 > with `--upgrade`, `--older-than`, `--dry-run` and `--json`. Design and

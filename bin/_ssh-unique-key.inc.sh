@@ -443,3 +443,68 @@ nested_host_links() {
         [ "$(basename "$(readlink "$l")")" = "$n" ] && printf '%s\n' "$l"
     done
 }
+
+# --- Host notice (ssh-new --comment) ----------------------------------------
+# The notice text is data: it lives in <host dir>/notice.txt and is shown by
+# a CONSTANT line in the host's config, which names that file and nothing
+# else. No user text is ever written into a config line (W2).
+NOTICE_MARK="# ssh-unique-key notice: shows notice.txt before connecting (ssh-new --comment)"
+
+# validate_notice_text TEXT — one line, at most 300 characters, no control
+# characters.
+is_valid_notice_text() {
+    local LC_ALL=C
+    [ -n "$1" ] && [ "${#1}" -le 300 ] || return 1
+    case "$1" in *[[:cntrl:]]*) return 1 ;; esac
+    return 0
+}
+
+# remove_host_notice_lines FILE — drop our notice lines (current and the old
+# interpolated style) from a host config, keeping everything else.
+remove_host_notice_lines() {
+    local f="$1" tmp
+    [ -f "$f" ] || return 0
+    tmp=$(mktemp "$f.XXXXXX") || return 1
+    awk -v m="$NOTICE_MARK" '
+        $0 == m { skip = 1; next }
+        skip && /^Match !final exec "cat / { skip = 0; next }
+        { skip = 0 }
+        /^Match host %h exec "echo -e / { next }
+        { print }
+    ' "$f" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$f"
+}
+
+# set_host_notice DIR TEXT — TEXT empty: remove the notice.
+set_host_notice() {
+    local dir="$1" text="$2"
+    remove_host_notice_lines "$dir/config" || return 1
+    if [ -z "$text" ]; then
+        rm -f "$dir/notice.txt"
+        return 0
+    fi
+    is_valid_notice_text "$text" || { warn "The notice must be one line of at most 300 characters."; return 1; }
+    # ssh expands %-tokens in an exec command, and the path is quoted below.
+    case "$dir" in *%*|*\'*|*\"*) warn "The store path contains % or a quote; cannot add a notice."; return 1 ;; esac
+    ( umask 077; printf 'Note: %s\n' "$text" > "$dir/notice.txt" ) || return 1
+    {
+        echo "$NOTICE_MARK"
+        # !final: shown once, on ssh's first pass. (A final pass may not read
+        # this file again: there, %h in the Include is already the HostName.)
+        echo "Match !final exec \"cat '$dir/notice.txt' >&2\""
+    } >> "$dir/config"
+    chmod 600 "$dir/config"
+}
+
+# convert_old_notice DIR — a config written by an older ssh-new has the text
+# inside a shell command (Match host %h exec "echo -e '...[NOTE] TEXT...'").
+# Move the text into notice.txt and replace the line. Prints 1 if converted.
+convert_old_notice() {
+    local dir="$1" line text
+    line=$(grep -m1 '^Match host %h exec "echo -e ' "$dir/config" 2>/dev/null) || return 0
+    text=$(printf '%s\n' "$line" | sed -n 's/.*\[NOTE\] \(.*\)\\033\[0m'"'"' >&2"$/\1/p')
+    if [ -n "$text" ] && is_valid_notice_text "$text"; then
+        set_host_notice "$dir" "$text" && echo 1
+    else
+        remove_host_notice_lines "$dir/config" && echo 1
+    fi
+}
