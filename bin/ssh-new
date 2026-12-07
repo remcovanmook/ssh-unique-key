@@ -284,6 +284,39 @@ fi
 write_host_pin "$CANONICAL" || err "Could not write host pin files in $CANONICAL."
 
 # --- Finishing Up ---
+# manual_copy_instructions NEXT_STEP — how to install the key without
+# ssh-copy-id (no working key, no password login, an interrupted copy).
+# Only "<type> <base64>" is printed: the comment is not needed and is left
+# out so the command line is always safe to paste.
+manual_copy_instructions() {
+    local line
+    line=$(awk 'NR==1 {print $1" "$2}' "$KEY_FILE.pub")
+    {
+        echo ""
+        echo "To install the key yourself, log in to $HOST_NAME as $USER_NAME some other way"
+        echo "(console, provider's web shell, another account with sudo -iu $USER_NAME) and run:"
+        echo ""
+        echo "    mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '$line' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+        echo ""
+        echo "$1"
+        echo ""
+    } >&2
+}
+
+# copy_key ARGS... — ssh-copy-id ARGS; on failure or Ctrl-C, say how to do
+# it by hand and stop. Running ssh-new again afterwards finds the key
+# installed, skips the copy and finishes (name, index, connect).
+copy_key() {
+    trap 'echo >&2; warn "Interrupted while copying the key."; manual_copy_instructions "Then finish with: ssh-new $USER_HOST_ARG"; exit 130' INT
+    if ! ssh-copy-id "$@"; then
+        trap - INT
+        warn "The key could not be installed on $HOST_NAME (ssh-copy-id failed)."
+        manual_copy_instructions "Then finish with: ssh-new $USER_HOST_ARG"
+        exit 1
+    fi
+    trap - INT
+}
+
 if [ "$NO_CONNECT" -eq 0 ]; then
     if [ -f "$KEY_FILE.pub" ]; then
         PIN_OPTS=(-o UserKnownHostsFile="$CANONICAL/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes)
@@ -291,7 +324,7 @@ if [ "$NO_CONNECT" -eq 0 ]; then
             # Template keys (hardware, OpenPubKey) may need a touch or a
             # certificate to sign; let ssh-copy-id do its own check.
             info "Copying key..."
-            ssh-copy-id ${SSH_CFG[@]+"${SSH_CFG[@]}"} -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
+            copy_key ${SSH_CFG[@]+"${SSH_CFG[@]}"} -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
         else
             # ssh-copy-id's own "already installed?" check logs in with the new
             # key AND any other key ssh offers, so a working ordinary key made it
@@ -307,7 +340,7 @@ if [ "$NO_CONNECT" -eq 0 ]; then
                 info "Key already installed on the host."
             else
                 info "Copying key..."
-                ssh-copy-id ${SSH_CFG[@]+"${SSH_CFG[@]}"} -f -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
+                copy_key ${SSH_CFG[@]+"${SSH_CFG[@]}"} -f -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
             fi
         fi
     else
@@ -319,6 +352,7 @@ if [ "$NO_CONNECT" -eq 0 ]; then
     fi
 else
     info "Skipping ssh-copy-id because --no-connect was specified."
+    [ -f "$KEY_FILE.pub" ] && manual_copy_instructions "After that, plain: ssh $USER_HOST_ARG"
 fi
 
 info "Linking..."

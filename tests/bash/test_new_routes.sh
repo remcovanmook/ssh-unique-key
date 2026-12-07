@@ -64,10 +64,10 @@ EOF
     eval "PORT_$n=$port"
 }
 start_sshd J || { echo "  [SKIP] cannot start sshd as $ME"; exit 0; }
-start_sshd T; start_sshd D
+start_sshd T; start_sshd D; start_sshd M
 
 # The guard: every server must put remote sessions in its sandbox home.
-for n in J T D; do
+for n in J T D M; do
     eval "p=\$PORT_$n"
     h=$(ssh -F /dev/null -p "$p" -i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none \
         -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o BatchMode=yes -o LogLevel=ERROR \
@@ -90,6 +90,9 @@ Host target.test
 Host direct.test
     HostName 127.0.0.1
     Port $PORT_D
+Host manual.test
+    HostName 127.0.0.1
+    Port $PORT_M
 Host *.test
     UserKnownHostsFile $HOME/.ssh/known_hosts
 EOF
@@ -134,6 +137,27 @@ check "exit 0" [ "$st" -eq 0 ]
 check "scanned via the jump host" grep -q "via proxyjump jump.test" <<<"$out"
 out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@target.test" 'echo LOGGED-IN' 2>&1 </dev/null)
 check "logs in again" grep -q '^LOGGED-IN' <<<"$out"
+
+CASE="a copy that cannot work: instructions, manual install, re-run finishes"
+: > "$S/remote_M/.ssh/authorized_keys"          # no key accepted, no password: ssh-copy-id must fail
+out=$(ssh-new "$ME@manual.test" 2>&1 </dev/null); st=$?
+check "exit non-zero" [ "$st" -ne 0 ]
+check "says the key was not installed" grep -q "could not be installed" <<<"$out"
+cmdline=$(grep -E "^    mkdir -p ~/.ssh && " <<<"$out")
+check "prints the command to run on the server" [ -n "$cmdline" ]
+NEWEST=$(ls -td "$K"/host-uuid/*/ | head -1)       # the host ssh-new just created
+check "with the new public key in it" grep -qF "$(awk '{print $1" "$2}' "$NEWEST/$ME/identity.pub")" <<<"$cmdline"
+check "says how to finish" grep -qF "Then finish with: ssh-new $ME@manual.test" <<<"$out"
+refute "the name was registered before the key worked" [ -e "$K/by-host/manual.test" ]
+# Do what the instructions say, on the "server" (its sandbox home).
+( cd "$S/remote_M" && HOME="$S/remote_M" sh -c "${cmdline#    }" )
+check "the printed command installed exactly one key" [ "$(grep -c . "$S/remote_M/.ssh/authorized_keys")" -eq 1 ]
+out=$(ssh-new "$ME@manual.test" 2>&1 </dev/null); st=$?
+check "re-run exits 0" [ "$st" -eq 0 ]
+check "re-run finds the key installed" grep -q "Key already installed" <<<"$out"
+check "name registered now" [ -L "$K/by-host/manual.test" ]
+out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@manual.test" 'echo LOGGED-IN' 2>&1 </dev/null)
+check "plain ssh logs in" grep -q '^LOGGED-IN' <<<"$out"
 
 CASE="no scan files left behind"
 refute "scan or pin temp files" ls "$K"/tmp/scan.* "$K"/tmp/pin.*
