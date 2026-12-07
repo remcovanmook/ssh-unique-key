@@ -261,8 +261,20 @@ if [ ! -f "$KEY_FILE" ]; then
             if [ -f "$T_PATH/id_ed25519_sk" ]; then
                  K_TYPE="ed25519_sk"
             else
-                 for t in ed25519 ecdsa rsa; do
-                     if echo "$SCAN_SORTED" | grep -q "ssh-$t" && [ -f "$T_PATH/id_$t" ]; then
+                 # The template's keys in OpenSSH's order; a type counts when
+                 # the server lists it (server-sig-algs) or, without that
+                 # list, has a host key of that kind.
+                 for t in ecdsa ed25519 rsa; do
+                     [ -f "$T_PATH/id_$t" ] || continue
+                     case "$t" in
+                         ecdsa) alg="ecdsa-sha2-nistp$(ssh-keygen -l -f "$T_PATH/id_$t.pub" 2>/dev/null | awk '{print $1}')"
+                                hk="ecdsa-sha2-" ;;
+                         rsa)   alg="rsa-sha2-512"; hk="ssh-rsa" ;;
+                         *)     alg="ssh-$t"; hk="ssh-$t" ;;
+                     esac
+                     if [ -n "$SERVER_SIG_ALGS" ]; then
+                         case ",$SERVER_SIG_ALGS," in *",$alg,"*) K_TYPE="$t"; break ;; esac
+                     elif echo "$SCAN_SORTED" | grep -q -- " $hk"; then
                          K_TYPE="$t"; break
                      fi
                  done
@@ -277,12 +289,22 @@ if [ ! -f "$KEY_FILE" ]; then
             log_event "link-key" "$USER_HOST_ARG" "Template: $TEMPLATE_NAME ($K_TYPE)"
         fi
     else
-        K_TYPE=$(get_best_key_type_from_scan_data "$SCAN_SORTED")
-        if [ "$K_TYPE" == "rsa" ]; then
-            K_ARGS=("-b" "4096")
-        else
-            K_ARGS=()
-        fi
+        # OpenSSH's order: ECDSA P-384 above Ed25519, when the server says it
+        # takes it (server-sig-algs, read by check_key_auth_support). The
+        # post-quantum hybrid follows below through ssh-user-rotate. Without
+        # that list, the host-key types are the hint, as before.
+        case ",$SERVER_SIG_ALGS," in
+            *,ecdsa-sha2-nistp384,*) K_TYPE="ecdsa" ;;
+            *) K_TYPE=$(get_best_key_type_from_scan_data "$SCAN_SORTED") ;;
+        esac
+        case "$K_TYPE" in
+            rsa) K_ARGS=("-b" "4096") ;;
+            ecdsa) case ",$SERVER_SIG_ALGS," in
+                       *,ecdsa-sha2-nistp384,*) K_ARGS=("-b" "384") ;;
+                       *) K_ARGS=("-b" "256") ;;
+                   esac ;;
+            *) K_ARGS=() ;;
+        esac
         ssh-keygen -t "$K_TYPE" -f "$KEY_FILE" -N "" -C "$KEY_COMMENT" "${K_ARGS[@]}"
         PQ_CANDIDATE=1
         chmod 600 "$KEY_FILE"

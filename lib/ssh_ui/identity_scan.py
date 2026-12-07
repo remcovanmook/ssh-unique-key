@@ -40,9 +40,11 @@ def _parse_host_keys(path):
 
 
 # The key ladder, strongest first — the same ranks as key_info in
-# bin/_ssh-unique-key.inc.sh and the order ssh-user-rotate --upgrade follows.
-#   50 post-quantum hybrid   40 ed25519   30 ecdsa   20 rsa >= 3072
-#   10 rsa < 3072, 0 dsa (weak)   -1 hardware / unknown (not ranked)
+# bin/_ssh-unique-key.inc.sh and the order ssh-user-rotate --upgrade follows
+# (OpenSSH's own signature-algorithm preference since December 2026):
+#   55 mldsa87-p384   50 mldsa44-ed25519 (post-quantum hybrids)
+#   45 ecdsa P-384   40 ed25519   30 ecdsa P-256   28 ecdsa P-521
+#   20 rsa >= 3072   10 rsa < 3072, 0 dsa (weak)   -1 hardware / unknown
 def _rsa_bits(blob_b64):
     """Modulus size of an ssh-rsa public key blob, or 0 if unreadable."""
     try:
@@ -65,12 +67,18 @@ def _rsa_bits(blob_b64):
 def key_strength(key_type, blob_b64=""):
     """(rank, strength) for a public key: strength is one of post-quantum,
     strong, weak, hardware, unknown."""
+    if key_type == "ssh-mldsa87-p384":
+        return 55, "post-quantum"
     if key_type == "ssh-mldsa44-ed25519":
         return 50, "post-quantum"
+    if key_type == "ecdsa-sha2-nistp384":
+        return 45, "strong"
     if key_type == "ssh-ed25519":
         return 40, "strong"
-    if key_type.startswith("ecdsa-sha2-nistp"):
+    if key_type == "ecdsa-sha2-nistp256":
         return 30, "strong"
+    if key_type == "ecdsa-sha2-nistp521":
+        return 28, "strong"
     if key_type == "ssh-rsa":
         return (20, "strong") if _rsa_bits(blob_b64) >= 3072 else (10, "weak")
     if key_type == "ssh-dss":

@@ -76,7 +76,7 @@ case "$COMMAND" in
         if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
         echo "Generating standard keys..."
         ssh-keygen -t ed25519 -f "$TEMPLATE_PATH/id_ed25519" -N "" -C "$TEMPLATE_NAME"
-        ssh-keygen -t ecdsa -f "$TEMPLATE_PATH/id_ecdsa" -N "" -C "$TEMPLATE_NAME"
+        ssh-keygen -t ecdsa -b 384 -f "$TEMPLATE_PATH/id_ecdsa" -N "" -C "$TEMPLATE_NAME"
         ssh-keygen -t rsa -b 4096 -f "$TEMPLATE_PATH/id_rsa" -N "" -C "$TEMPLATE_NAME"
         chmod 600 "$TEMPLATE_PATH"/id_* && chmod 644 "$TEMPLATE_PATH"/id_*.pub
         rm -f "$TEMPLATE_PATH/.type" "$TEMPLATE_PATH/.issuer"

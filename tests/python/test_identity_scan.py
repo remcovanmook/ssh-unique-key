@@ -91,7 +91,10 @@ class KeyStrengthTest(unittest.TestCase):
 
     def test_ladder(self):
         self.assertEqual(self._key("-t", "ed25519"), (40, "strong"))
-        self.assertEqual(self._key("-t", "ecdsa"), (30, "strong"))
+        # OpenSSH's order: P-384 above Ed25519, P-256 and P-521 below it.
+        self.assertEqual(self._key("-t", "ecdsa", "-b", "384"), (45, "strong"))
+        self.assertEqual(self._key("-t", "ecdsa", "-b", "256"), (30, "strong"))
+        self.assertEqual(self._key("-t", "ecdsa", "-b", "521"), (28, "strong"))
         self.assertEqual(self._key("-t", "rsa", "-b", "3072"), (20, "strong"))
         self.assertEqual(self._key("-t", "rsa", "-b", "2048"), (10, "weak"))
 

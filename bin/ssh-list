@@ -35,7 +35,8 @@ EOF
     exit "${1:-0}"
 }
 # Key types, strongest first (the order ssh-user-rotate --upgrade follows):
-#   mldsa44-ed25519 (post-quantum hybrid) > ed25519 > ecdsa > rsa >= 3072
+#   mldsa44-ed25519 (post-quantum hybrid) > ecdsa-384 > ed25519 > ecdsa-256
+#   > ecdsa-521 > rsa >= 3072 (OpenSSH's own order; see key_info)
 #   weak: rsa under 3072 bits, dsa
 
 UPGRADABLE_ONLY=0

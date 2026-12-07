@@ -113,15 +113,17 @@ EOF
 # The user already trusts the jump host the ordinary way.
 echo "[127.0.0.1]:$PORT_J $(awk '{print $1" "$2}' "$S/hk_J.pub")" > "$HOME/.ssh/known_hosts"
 
-# Does this client make, and this sshd accept, the post-quantum hybrid?
+# What does this sshd accept? Does this client make the post-quantum hybrid?
+SIGALGS=$(ssh -F /dev/null -v -p "$PORT_D" -o PreferredAuthentications=none -o BatchMode=yes \
+    -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no "$ME@127.0.0.1" true 2>&1 </dev/null |
+    sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' | head -1)
 PQ_EXPECTED=0
-if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519 &&
-    ssh -F /dev/null -v -p "$PORT_D" -o PreferredAuthentications=none -o BatchMode=yes \
-        -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no "$ME@127.0.0.1" true 2>&1 </dev/null |
-    grep -q 'server-sig-algs=<[^>]*ssh-mldsa44-ed25519'; then
-    PQ_EXPECTED=1
+if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
+    case ",$SIGALGS," in *,ssh-mldsa44-ed25519,*) PQ_EXPECTED=1 ;; esac
 fi
-echo "  (post-quantum hybrid expected: $PQ_EXPECTED)"
+# Without the hybrid, OpenSSH's order: ECDSA P-384 when listed, else ed25519.
+case ",$SIGALGS," in *,ecdsa-sha2-nistp384,*) FIRST_TYPE=ecdsa-sha2-nistp384 ;; *) FIRST_TYPE=ssh-ed25519 ;; esac
+echo "  (post-quantum hybrid expected: $PQ_EXPECTED; otherwise $FIRST_TYPE)"
 
 newstore() { # NAME -> the host directory ssh-new created for NAME
     cd "$K/by-host/$1" 2>/dev/null && pwd -P
@@ -142,7 +144,7 @@ for pair in "direct.test D" "target.test T"; do
         check "moved to the post-quantum hybrid the server offers" [ "$(awk '{print $1}' "$D/$ME/identity.pub")" = "ssh-mldsa44-ed25519" ]
         check "only one unique key left on the target" [ "$(grep -vcF "$(awk '{print $2}' "$HOME/.ssh/id_ed25519.pub")" "$S/auth_$SRV")" -eq 1 ]
     else
-        check "ed25519 when the hybrid is not on offer" [ "$(awk '{print $1}' "$D/$ME/identity.pub")" = "ssh-ed25519" ]
+        check "$FIRST_TYPE when the hybrid is not on offer" [ "$(awk '{print $1}' "$D/$ME/identity.pub")" = "$FIRST_TYPE" ]
     fi
     mark=$(wc -l < "$S/sshd_$SRV.log")
     out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@$NAME" 'echo LOGGED-IN' 2>&1 </dev/null)

@@ -171,6 +171,19 @@ list '../x'
 check "hostile name refused" [ "$STATUS" -ne 0 ]
 check "store untouched" [ "$(snapshot)" = "$before" ]
 
+new_case "the key ladder: ECDSA ranked by curve, as OpenSSH orders them"
+add_host a alpha.test
+add_login p384 ecdsa 384; add_login ed ed25519; add_login p256 ecdsa 256; add_login p521 ecdsa 521
+list --json
+check "P-384 45 > Ed25519 40 > P-256 30 > P-521 28, all upgradable" python3 -c 'import json,sys
+d={l["user"]: l for x in map(json.loads, sys.stdin) for l in x["logins"]}
+assert [d[u]["rank"] for u in ("p384","ed","p256","p521")] == [45,40,30,28], d
+assert all(d[u]["upgradable"] for u in d)' <<<"$OUT"
+list
+check "curve shown" grep -qE ' p384 +ecdsa-384 ' <<<"$OUT" && grep -qE ' p256 +ecdsa-256 ' <<<"$OUT"
+list --weak
+refute "no ECDSA curve is weak" grep -q "ecdsa" <<<"$OUT"
+
 new_case "the key ladder: post-quantum on top, the rest upgradable"
 add_host a alpha.test; add_login root ed25519
 add_host b beta.test

@@ -438,10 +438,16 @@ json_str() {
 }
 
 # key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
-# KI_RANK is the strength ladder ssh-user-rotate and ssh-list share:
-# mldsa44-ed25519 50 > ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072
-# 10 > dsa 0;
-# -1 for hardware-backed and unknown keys. Below 20 is "weak".
+# KI_RANK is the strength ladder ssh-user-rotate and ssh-list share. It
+# follows OpenSSH's own signature-algorithm preference (myproposal.h, since
+# December 2026: ML-DSA-44/Ed25519, then ECDSA P-384, then Ed25519, then
+# ECDSA P-256, then P-521):
+#   mldsa87-p384 55 > mldsa44-ed25519 50 > ecdsa-384 45 > ed25519 40 >
+#   ecdsa-256 30 > ecdsa-521 28 > rsa >= 3072 20 > rsa < 3072 10 > dsa 0;
+# -1 for hardware-backed and unknown keys. Below 20 is "weak"; 50 and up is
+# post-quantum. mldsa87-p384 is ranked so it is shown correctly, but nothing
+# here generates it while OpenSSH does not enable it by default.
+# For ECDSA the family is the curve (ecdsa-256, ecdsa-384, ecdsa-521).
 key_info() {
     local line type
     line=$(ssh-keygen -l -f "$1" 2>/dev/null) || return 1
@@ -452,9 +458,11 @@ key_info() {
     type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
     case "$type" in
         # Post-quantum hybrid: ML-DSA-44 and Ed25519 in one key (OpenSSH 10.6+).
+        MLDSA87-P384) KI_FAMILY="mldsa87-p384"; KI_RANK=55; KI_LABEL="mldsa87-p384" ;;
         MLDSA44-ED25519) KI_FAMILY="mldsa44-ed25519"; KI_RANK=50; KI_LABEL="mldsa44-ed25519" ;;
         ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
-        ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
+        ECDSA)   KI_FAMILY="ecdsa-$KI_BITS"; KI_LABEL="ecdsa-$KI_BITS"
+                 case "$KI_BITS" in 384) KI_RANK=45 ;; 256) KI_RANK=30 ;; 521) KI_RANK=28 ;; *) KI_RANK=-1 ;; esac ;;
         RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
                  if [ "$KI_BITS" -ge 3072 ]; then KI_RANK=20; else KI_RANK=10; fi ;;
         DSA)     KI_FAMILY="dsa";     KI_RANK=0;  KI_LABEL="dsa-$KI_BITS" ;;

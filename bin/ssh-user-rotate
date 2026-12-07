@@ -38,8 +38,8 @@ Usage: ssh-user-rotate [options] <user@host>     rotate one identity
        ssh-user-rotate [options] --all           rotate every identity
 
 Each identity gets a new key of the strongest type the host accepts
-(mldsa44-ed25519 > ed25519 > ecdsa > rsa-4096). A rotation never moves to a
-weaker type. mldsa44-ed25519 is a post-quantum hybrid (ML-DSA-44 plus
+(mldsa44-ed25519 > ecdsa-384 > ed25519 > ecdsa-256 > rsa-4096, OpenSSH's
+own order). A rotation never moves to a weaker type. mldsa44-ed25519 is a post-quantum hybrid (ML-DSA-44 plus
 Ed25519); it is used only when both this machine's OpenSSH and the server
 support it.
 Template-linked identities (hardware keys, OpenPubKey) are skipped.
@@ -104,18 +104,30 @@ emit_result() {
 # key_info (in _ssh-unique-key.inc.sh) classifies an existing key.
 # Strength of a key this script would generate, by family. The single table
 # that defines "stronger": extend here when OpenSSH gains new key types.
+# Same ranks as key_info; ECDSA families are the curve.
 new_key_rank() {
-    case "$1" in mldsa44-ed25519) echo 50 ;; ed25519) echo 40 ;; ecdsa) echo 30 ;; rsa) echo 20 ;; *) echo -1 ;; esac
+    case "$1" in
+        mldsa44-ed25519) echo 50 ;; ecdsa-384) echo 45 ;; ed25519) echo 40 ;;
+        ecdsa-256) echo 30 ;; ecdsa-521) echo 28 ;; rsa) echo 20 ;; *) echo -1 ;;
+    esac
 }
-# The ssh-keygen -t name for a family.
-keygen_type() {
-    case "$1" in mldsa44-ed25519) echo "ssh-mldsa44-ed25519" ;; *) echo "$1" ;; esac
+# keygen_args FAMILY -> the ssh-keygen -t/-b arguments. The size is always
+# explicit: ssh-keygen's default ECDSA curve differs between OpenSSH
+# versions. Only fixed words, so the caller may split them.
+keygen_args() {
+    case "$1" in
+        mldsa44-ed25519) echo "-t ssh-mldsa44-ed25519" ;;
+        ecdsa-256|ecdsa-384|ecdsa-521) echo "-t ecdsa -b ${1#ecdsa-}" ;;
+        rsa) echo "-t rsa -b 4096" ;;
+        ed25519) echo "-t ed25519" ;;
+        *) return 1 ;;
+    esac
 }
 # Can this machine's OpenSSH make and use keys of TYPE (an ssh -Q key name)?
 local_supports() { ssh_has_key_type "$1"; }
 ssh_config_args          # sets SSH_CFG (-F when $HOME is not the account's home)
 new_key_label() {
-    case "$1" in rsa) echo "rsa-4096" ;; ecdsa) echo "ecdsa-256" ;; *) echo "$1" ;; esac
+    case "$1" in rsa) echo "rsa-4096" ;; *) echo "$1" ;; esac
 }
 
 # "<type> <base64>" of a public key file — the exact string matched remotely.
@@ -337,8 +349,10 @@ rotate_one() {
         case ",$ALGS," in *,ssh-mldsa44-ed25519,*)
             local_supports ssh-mldsa44-ed25519 && SUPPORTED="$SUPPORTED mldsa44-ed25519" ;;
         esac
+        # Then OpenSSH's order: P-384 above Ed25519, P-256 below it.
+        case ",$ALGS," in *,ecdsa-sha2-nistp384,*) SUPPORTED="$SUPPORTED ecdsa-384" ;; esac
         case ",$ALGS," in *,ssh-ed25519,*) SUPPORTED="$SUPPORTED ed25519" ;; esac
-        case ",$ALGS," in *,ecdsa-sha2-nistp*) SUPPORTED="$SUPPORTED ecdsa" ;; esac
+        case ",$ALGS," in *,ecdsa-sha2-nistp256,*) SUPPORTED="$SUPPORTED ecdsa-256" ;; esac
         case ",$ALGS," in *,rsa-sha2-512,*|*,rsa-sha2-256,*) SUPPORTED="$SUPPORTED rsa" ;; esac
     else
         case "$PROBE" in
@@ -348,7 +362,7 @@ rotate_one() {
         # Old server without the extension: fall back to host-key types,
         # the same heuristic ssh-new uses.
         grep -q ' ssh-ed25519 ' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED ed25519"
-        grep -q ' ecdsa-sha2-' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED ecdsa"
+        grep -q ' ecdsa-sha2-' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED ecdsa-256"
         grep -q ' ssh-rsa ' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED rsa"
     fi
     debug "[$TARGET] host accepts:$SUPPORTED"
@@ -357,7 +371,7 @@ rotate_one() {
     # --upgrade, strictly stronger. The current family is the last resort
     # because it demonstrably works today.
     local CANDIDATES="" r
-    case "$CUR_FAMILY" in mldsa44-ed25519|ed25519|ecdsa|rsa)
+    case "$CUR_FAMILY" in mldsa44-ed25519|ed25519|ecdsa-256|ecdsa-384|ecdsa-521|rsa)
         case " $SUPPORTED " in *" $CUR_FAMILY "*) ;; *) SUPPORTED="$SUPPORTED $CUR_FAMILY" ;; esac ;;
     esac
     for t in $SUPPORTED; do
@@ -417,11 +431,10 @@ rotate_one() {
         TO=$(new_key_label "$t")
         info "[$TARGET] Generating $TO key..."
         discard_next
-        if [ "$t" = "rsa" ]; then
-            ssh-keygen -q -t rsa -b 4096 -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
-        else
-            ssh-keygen -q -t "$(keygen_type "$t")" -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
-        fi
+        local KARGS
+        KARGS=$(keygen_args "$t") || { discard_next; finish failed "no key type for $t; nothing changed"; }
+        # shellcheck disable=SC2086  # fixed words from keygen_args
+        ssh-keygen -q $KARGS -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
         if [ ! -f "$NEXT" ] || [ ! -f "$NEXT.pub" ]; then
             discard_next; finish failed "ssh-keygen failed; nothing changed"
         fi
