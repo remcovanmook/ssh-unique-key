@@ -149,7 +149,9 @@ mkdir -p "$STORE/by-host/router.test/admin"
 ssh-keygen -q -t ed25519 -N "" -f "$STORE/by-host/router.test/admin/identity"
 install
 check "installer exit 0" [ "$STATUS" -eq 0 ]
-check "its key is still offered" grep -qF -- "$STORE/by-host/%h/%r/identity" <<<"$(setting admin@router.test identityfile)"
+# The helper puts its key in slot 1 at connect time (test_conn_helper.sh);
+# here: the name is not pinned, so the helper's slots apply to it.
+check "its key can be offered (helper slots apply)" grep -qF -- "$STORE/conn/%C/1" <<<"$(setting admin@router.test identityfile)"
 check "it is not pinned (no stored keys to pin to)" [ "$(setting admin@router.test stricthostkeychecking)" = "ask" ]
 
 new_case "replacing the block does not grow the file"
@@ -271,7 +273,7 @@ add_host alpha.test
 printf '\nIdentityFile ~/.ssh/id_shared\n' >> "$CFG"
 install
 check "installer names the shared key" grep -q "id_shared" "$SANDBOX/$N/out"
-check "and gives the exact line that keeps it for ordinary hosts only" grep -qF "IdentityFile \"$STORE/conn/%C.k/id_shared\"" "$SANDBOX/$N/out"
+check "and says how to keep it for ordinary hosts only" grep -qF "Match !tagged ssh-unique-key-pinned" "$SANDBOX/$N/out"
 
 new_case "a per-host key path is not flagged as shared"
 install

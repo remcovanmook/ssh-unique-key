@@ -137,10 +137,10 @@ complete_rehost() {
         if [ "$t" = "$old" ] || [ "$t" = "$new" ]; then rm -f "$l" || return 1; fi
     done
     index_host_keys "$new_dir" || return 1
-    # Per-connection links into the old location (transient; see §6).
-    for l in "$BASE_DIR/conn"/*; do
+    # Per-connection slots that point into the old location (transient; §6).
+    for l in "$BASE_DIR/conn"/*/*; do
         [ -L "$l" ] || continue
-        [ "$(basename "$(readlink "$l")")" = "$old" ] && rm -f "$l"
+        case "$(readlink "$l")" in *"/$old/"*) rm -rf "$(dirname "$l")" ;; esac
     done
     rm -f "$JOURNAL"
     return 0

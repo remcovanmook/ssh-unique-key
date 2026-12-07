@@ -3,31 +3,37 @@
 # command. It is what lets ssh recognise a provisioned host by its HOST KEY,
 # under any name, and keeps every other host behaving like plain ssh.
 #
-# ~/.ssh/config (the block install.sh writes) calls it twice per connection:
+# ~/.ssh/config (the block install.sh writes) calls it per connection:
 #
-#   Match final exec "'<store>/bin/ssh-unique-key-conn' reset %C"
-#       Before connecting. Forgets what this connection hash pointed at last
+#   Match final … exec "'<store>/bin/ssh-unique-key-conn' reset %C"
+#       Before connecting. Forgets what this connection hash was given last
 #       time and notes whether an ssh-agent is running.
 #
-#   KnownHostsCommand "<store>/bin/ssh-unique-key-conn" known %I %K %t %H %n %C
+#   KnownHostsCommand "<store>/bin/ssh-unique-key-conn" known %I %K %t %H %n %C %r
 #       While ssh verifies the server. KnownHostsCommand is the one place ssh
 #       exposes the server's host key (%K) to configuration.
 #
-# `known` decides, from the key the server actually presented:
+# The block lists a fixed set of identity SLOTS, conn/%C/1 … conn/%C/4, and
+# an agent link, conn/%C.a. ssh fixes those paths when it parses its config
+# but opens them only when it authenticates — after `known` has run. `known`
+# fills the slots from the top, from the key the server actually presented:
 #
 #   key is in the store (by-key/<hash>)
-#       Vouch for it under the name being checked, point conn/<%C> at that
-#       host's directory (so IdentityFile conn/%C/%r/identity is the host's
-#       own key), register the name in by-host/ for next time, and leave the
-#       classical keys and the agent unreachable for this connection.
+#       Vouch for it under the name being checked; slot 1 = that host's key
+#       for the remote user; no other slot, no agent. Register the name in
+#       by-host/ so the next connection is pinned by name before it starts.
 #
 #   key is not in the store
-#       Say nothing (ssh falls back to known_hosts as usual) and make the
-#       classical keys (conn/<%C>.k -> ~/.ssh) and the user's agent
-#       (conn/<%C>.a -> socket) reachable for this connection only.
+#       Say nothing (ssh falls back to known_hosts as usual). The slots get
+#       exactly the key files plain ssh would have used for this name — from
+#       `ssh -G` on the user's config with our block removed: their own
+#       IdentityFile lines, or ssh's defaults if they have none — keeping
+#       only files that exist. The agent link gets the agent plain ssh would
+#       have used. A hand-made by-host/<name>/<user>/identity comes first.
 #
-# ssh reads the identity files and opens the agent when it authenticates,
-# which is after this has run — that ordering is what makes the links work.
+# Filling from the top matters: ssh reports every configured identity it
+# tries that does not exist ("no such identity"), so nothing missing may come
+# before a key that works.
 #
 # Rules this file keeps (ARCHITECTURE.md §6):
 #   * stdout carries nothing but a known_hosts line built from validated
@@ -41,18 +47,18 @@ umask 077
 K="${0%/bin/*}"                 # installed at <store>/bin/ssh-unique-key-conn
 [ -d "$K/host-uuid" ] || exit 0
 HOME_SSH="${K%/*}"              # the store lives in ~/.ssh
+HOME_DIR="${HOME_SSH%/*}"
 CONN="$K/conn"
+SLOTS=4
 
 is_hex()  { case "$1" in ''|*[!0-9a-f]*) return 1 ;; esac; [ "${#1}" -ge 16 ] && [ "${#1}" -le 128 ]; }
 is_b64()  { case "$1" in ''|*[!A-Za-z0-9+/=]*) return 1 ;; esac; [ "${#1}" -le 16384 ]; }
 is_type() { case "$1" in ''|-*|*[!a-zA-Z0-9@._-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
 # %H as ssh looks it up: a name, or "[name]:port".
 is_lookup_host() { case "$1" in ''|-*|*[!]a-zA-Z0-9._:[-]*) return 1 ;; esac; [ "${#1}" -le 300 ]; }
-# Same rule as validate_hostname in _validators.inc.sh.
-is_hostname() {
-    case "$1" in ''|-*|.|..|*[!a-zA-Z0-9.-]*) return 1 ;; esac
-    [ "${#1}" -le 255 ]
-}
+# Same rules as validate_hostname / validate_user in _validators.inc.sh.
+is_hostname() { case "$1" in ''|-*|.|..|*[!a-zA-Z0-9.-]*) return 1 ;; esac; [ "${#1}" -le 255 ]; }
+is_user()     { case "$1" in ''|-*|.|..|*[!a-zA-Z0-9._-]*) return 1 ;; esac; [ "${#1}" -le 64 ]; }
 
 key_hash() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -62,27 +68,33 @@ key_hash() {
     fi
 }
 
-# The agent this user would reach for NAME, ignoring our own config block:
-# a configured IdentityAgent wins, else the SSH_AUTH_SOCK seen at reset time.
-# Prints a socket path, or nothing.
-user_agent_socket() {
-    local name="$1" conn="$2" cfg="$HOME_SSH/config" v=""
-    # Only ask ssh when the user's config could set an agent at all: an
-    # IdentityAgent or Include line that is not one of ours.
-    if [ -f "$cfg" ] && grep -iE '^[[:space:]]*(IdentityAgent|Include)[[:space:]=]' "$cfg" | grep -qvF -- "$K/"; then
-        awk '/^# --- SSH-UNIQUE-KEY START ---$/ {p=1; next} /^# --- SSH-UNIQUE-KEY END ---$/ {p=0; next} !p' \
-            "$cfg" > "$CONN/$conn.c" 2>/dev/null &&
-            v=$(ssh -F "$CONN/$conn.c" -G -- "$name" 2>/dev/null </dev/null | awk '$1 == "identityagent" {print $2; exit}')
-        rm -f "$CONN/$conn.c"
-    fi
-    case "$v" in
-        none) return 0 ;;                          # the user turned the agent off here
-        /*)   printf '%s\n' "$v"; return 0 ;;
-        '~/'*) printf '%s\n' "${HOME_SSH%/*}/${v#\~/}"; return 0 ;;
-    esac
-    # No usable configured agent: the one from the environment, if any.
-    [ -L "$CONN/$conn.e" ] && readlink "$CONN/$conn.e"
+clear_conn() { rm -rf "$CONN/$1" "$CONN/$1.a" "$CONN/$1.k" 2>/dev/null; }
+
+# fill_slot N FILE — slot N is FILE, with its .pub and -cert.pub alongside so
+# ssh can offer the public key without unlocking the private one.
+fill_slot() {
+    ln -s "$2" "$CONN/$conn/$1" 2>/dev/null || return 1
+    [ -f "$2.pub" ] && ln -s "$2.pub" "$CONN/$conn/$1.pub" 2>/dev/null
+    [ -f "$2-cert.pub" ] && ln -s "$2-cert.pub" "$CONN/$conn/$1-cert.pub" 2>/dev/null
     return 0
+}
+
+# expand_identity PATH — the tokens and ~ an IdentityFile path may use, as
+# ssh would expand them here. Prints nothing for a token it cannot expand
+# (that file is then simply not put in a slot).
+expand_identity() {
+    local p="$1"
+    case "$p" in "~/"*) p="$HOME_DIR/${p#\~/}" ;; "~") p="$HOME_DIR" ;; esac
+    p=${p//%%/$'\001'}
+    p=${p//%d/$HOME_DIR}
+    p=${p//%u/$LOCAL_USER}
+    p=${p//%r/$ruser}
+    p=${p//%h/$G_HOST}
+    p=${p//%n/$name}
+    p=${p//%p/$G_PORT}
+    case "$p" in *%*) return 0 ;; esac
+    p=${p//$'\001'/%}
+    printf '%s\n' "$p"
 }
 
 case "${1:-}" in
@@ -90,7 +102,8 @@ reset)
     conn="${2:-}"
     is_hex "$conn" || exit 0
     [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
-    rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" "$CONN/$conn.e" 2>/dev/null
+    clear_conn "$conn"
+    rm -f "$CONN/$conn.e" 2>/dev/null
     # Note a running agent now: once ssh applies our IdentityAgent line it
     # replaces SSH_AUTH_SOCK in its own environment, so `known` cannot see it.
     if [ -n "${SSH_AUTH_SOCK:-}" ] && [ -S "$SSH_AUTH_SOCK" ]; then
@@ -100,16 +113,22 @@ reset)
     ;;
 
 known)
-    reason="${2:-}"; key="${3:-}"; type="${4:-}"; lookup="${5:-}"; name="${6:-}"; conn="${7:-}"
+    reason="${2:-}"; key="${3:-}"; type="${4:-}"; lookup="${5:-}"; name="${6:-}"; conn="${7:-}"; ruser="${8:-}"
     # ORDER and ADDRESS invocations carry no key to judge.
     [ "$reason" = "HOSTNAME" ] || exit 0
     is_hex "$conn" && is_b64 "$key" && is_type "$type" && is_lookup_host "$lookup" || exit 0
     [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
+    clear_conn "$conn"
+    is_user "$ruser" || ruser=""
 
     # Where does this NAME already point, if anywhere?
-    registered=""
+    registered=""; handmade=""
     if is_hostname "$name" && { [ -e "$K/by-host/$name" ] || [ -L "$K/by-host/$name" ]; }; then
-        registered=$(cd "$K/by-host/$name" 2>/dev/null && pwd -P) || registered="(unresolvable)"
+        if [ -d "$K/by-host/$name" ] && [ ! -L "$K/by-host/$name" ]; then
+            handmade="$K/by-host/$name"
+        else
+            registered=$(cd "$K/by-host/$name" 2>/dev/null && pwd -P) || registered="(unresolvable)"
+        fi
     fi
 
     # Whose KEY is this, if anyone's?
@@ -124,15 +143,14 @@ known)
     if [ -n "$dir" ]; then
         # A provisioned host. A name registered to a DIFFERENT host stays
         # pinned to that host: a stored key from elsewhere must not satisfy it.
-        if [ -n "$registered" ] && [ "$registered" != "$dir" ]; then
-            rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
-            exit 0
+        if [ -n "$registered" ] && [ "$registered" != "$dir" ]; then exit 0; fi
+        mkdir -m 700 "$CONN/$conn" 2>/dev/null || exit 0
+        if [ -n "$ruser" ] && [ -e "$dir/$ruser/identity" ]; then
+            fill_slot 1 "$dir/$ruser/identity"
         fi
-        rm -f "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
-        ln -sfn "$dir" "$CONN/$conn" 2>/dev/null || exit 0
         # First time under this name: register it, so the next connection is
         # pinned by name (pinned.conf) before it even starts.
-        if [ -z "$registered" ] && is_hostname "$name"; then
+        if [ -z "$registered" ] && [ -z "$handmade" ] && is_hostname "$name"; then
             if ln -s "$dir" "$K/by-host/$name" 2>/dev/null; then
                 printf '%s|%s|%s|%s|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-}" "link-name" "$name" \
                     "Recognised by host key; UUID: ${dir##*/}" >> "$K/history.log" 2>/dev/null
@@ -142,19 +160,63 @@ known)
         exit 0
     fi
 
-    # Not one of ours.
-    rm -f "$CONN/$conn" "$CONN/$conn.k" "$CONN/$conn.a" 2>/dev/null
-    # A name the store has registered must reach the host it was registered
-    # for; anything else answering gets neither the classical keys nor the
-    # agent (verification will fail against the pin anyway).
+    # Not one of ours. A name the store has registered must reach the host it
+    # was registered for: anything else answering gets no keys and no agent
+    # (verification fails against the pin anyway).
     [ -z "$registered" ] || exit 0
-    ln -sfn "$HOME_SSH" "$CONN/$conn.k" 2>/dev/null
-    if is_hostname "$name"; then
-        sock=$(user_agent_socket "$name" "$conn")
-        # A unix socket path must fit in sockaddr_un (about 104 bytes).
-        if [ -n "$sock" ] && [ -S "$sock" ] && [ "$(( ${#CONN} + ${#conn} + 3 ))" -le 100 ]; then
-            ln -sfn "$sock" "$CONN/$conn.a" 2>/dev/null
-        fi
+    is_hostname "$name" || exit 0
+    mkdir -m 700 "$CONN/$conn" 2>/dev/null || exit 0
+
+    # What plain ssh would do for this login: ask ssh, on the user's config
+    # with our block removed.
+    G=""
+    if [ -f "$HOME_SSH/config" ]; then
+        awk '/^# --- SSH-UNIQUE-KEY START ---$/ {p=1; next} /^# --- SSH-UNIQUE-KEY END ---$/ {p=0; next} !p' \
+            "$HOME_SSH/config" > "$CONN/$conn.c" 2>/dev/null
+    else
+        : > "$CONN/$conn.c"
+    fi
+    if [ -n "$ruser" ]; then
+        G=$(ssh -F "$CONN/$conn.c" -G -l "$ruser" -- "$name" 2>/dev/null </dev/null)
+    else
+        G=$(ssh -F "$CONN/$conn.c" -G -- "$name" 2>/dev/null </dev/null)
+    fi
+    rm -f "$CONN/$conn.c"
+    G_HOST=$(printf '%s\n' "$G" | awk '$1 == "hostname" {print $2; exit}')
+    G_PORT=$(printf '%s\n' "$G" | awk '$1 == "port" {print $2; exit}')
+    [ -n "$ruser" ] || ruser=$(printf '%s\n' "$G" | awk '$1 == "user" {print $2; exit}')
+    LOCAL_USER=$(id -un)
+
+    n=0; seen=" "
+    add() { # add FILE — next free slot, if FILE exists and is not seen yet
+        [ "$n" -lt "$SLOTS" ] || return 0
+        [ -f "$1" ] || return 0
+        case "$seen" in *" $1 "*) return 0 ;; esac
+        n=$((n + 1)); seen="$seen$1 "
+        fill_slot "$n" "$1"
+    }
+    if [ -n "$handmade" ] && [ -n "$ruser" ]; then add "$handmade/$ruser/identity"; fi
+    while IFS= read -r line; do
+        case "$line" in identityfile\ *) ;; *) continue ;; esac
+        p=$(expand_identity "${line#identityfile }")
+        [ -n "$p" ] || continue
+        case "$p" in "$K"/*) continue ;; esac      # never our own store's keys
+        add "$p"
+    done <<< "$G"
+
+    # The agent plain ssh would use: a configured IdentityAgent, else the
+    # SSH_AUTH_SOCK noted at reset time; "none" means none.
+    sock=""
+    v=$(printf '%s\n' "$G" | awk '$1 == "identityagent" {print $2; exit}')
+    case "$v" in
+        none) sock="" ;;
+        /*) sock="$v" ;;
+        '~/'*) sock="$HOME_DIR/${v#\~/}" ;;
+        *) [ -L "$CONN/$conn.e" ] && sock=$(readlink "$CONN/$conn.e") ;;
+    esac
+    # A unix socket path must fit in sockaddr_un (about 104 bytes).
+    if [ -n "$sock" ] && [ -S "$sock" ] && [ "$(( ${#CONN} + ${#conn} + 3 ))" -le 100 ]; then
+        ln -sfn "$sock" "$CONN/$conn.a" 2>/dev/null
     fi
     exit 0
     ;;

@@ -120,9 +120,8 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 ├── by-key/                             0700  index by host key, read at connect time (§6)
 │   └── <sha256("<type> <base64>")> → host-uuid/<sha256>   symlink, one per stored key
 ├── conn/                               0700  transient per-connection links (§6); safe to delete
-│   ├── <%C>     → host-uuid/<sha256>         this connection reached a provisioned host
-│   ├── <%C>.k   → ~/.ssh                     …or did not: classical keys reachable
-│   ├── <%C>.a   → agent socket               …and the user's agent
+│   ├── <%C>/1…4 → identity files             this connection's key slots (§6)
+│   ├── <%C>.a   → agent socket               …and agent, for a server not in the store
 │   └── <%C>.e   → $SSH_AUTH_SOCK             agent noted before connecting
 ├── by-host/                            0700  index by hostname (fallback)
 │   └── <hostname> → ../host-uuid/<sha256>    symlink
@@ -192,11 +191,9 @@ Templates exist so that one logical credential (a YubiKey, an opkssh certificate
 # --- SSH-UNIQUE-KEY START ---
 Include "~/.ssh/unique_keys/config-top.d/*"
 Include "~/.ssh/unique_keys/by-host/%h/pinned.conf"
-IdentityFile "~/.ssh/unique_keys/by-host/%h/%r/identity"
 Match final !tagged ssh-unique-key-pinned exec "'~/.ssh/unique_keys/bin/ssh-unique-key-conn' reset %C"
-    KnownHostsCommand "~/.ssh/unique_keys/bin/ssh-unique-key-conn" known %I %K %t %H %n %C
-    IdentityFile "~/.ssh/unique_keys/conn/%C/%r/identity"
-    IdentityFile "~/.ssh/unique_keys/conn/%C.k/id_rsa"        (… one per default key name)
+    KnownHostsCommand "~/.ssh/unique_keys/bin/ssh-unique-key-conn" known %I %K %t %H %n %C %r
+    IdentityFile "~/.ssh/unique_keys/conn/%C/1"        (… slots 1 to 4)
     IdentityAgent "~/.ssh/unique_keys/conn/%C.a"
 Match all
 Include "~/.ssh/unique_keys/config-bottom.d/*"
@@ -205,9 +202,9 @@ Include "~/.ssh/unique_keys/config-bottom.d/*"
 
 (Written with the absolute home path, and quoted so a home directory containing spaces works.)
 
-The block has two halves. The `by-host/%h` lines act on the **name** and are decided when ssh parses its config. The `Match final exec` section acts on the **host key** and is decided while ssh verifies the server; it is described under "Connect-time lookup by host key" below. On an ssh without `KnownHostsCommand` (OpenSSH < 8.5) the installer writes the block without that section and says so.
+The block has two halves. The `by-host/%h` line acts on the **name** and is decided when ssh parses its config. The `Match final exec` section acts on the **host key** and is decided while ssh verifies the server; it is described under "Connect-time lookup by host key" below. On an ssh without `KnownHostsCommand` (OpenSSH < 8.5) the installer writes the block without that section and says so; that block instead carries `IdentityFile "…/by-host/%n/%r/identity"` so a hand-made entry's key is still found by name.
 
-The `IdentityFile` line is a fallback for a `by-host/<name>/` directory that has no `pinned.conf` — in practice one created by hand, with no stored host keys. Its key is still offered and host verification is plain ssh's; such an entry is outside the schema and is **not pinned**. For a provisioned host the line names the same file `pinned.conf` already listed.
+A `by-host/<name>/` *directory* (rather than a link) is a hand-made entry with no stored host keys. Its key is offered first for that name (slot 1, see below); host verification is plain ssh's, and such an entry is **not pinned**.
 
 `by-host/<name>` is a symlink to the host's `host-uuid/<sha256>/` directory, so the middle line resolves to that host's generated `pinned.conf`:
 
@@ -244,26 +241,33 @@ Per connection, keyed by `%C` (ssh's hash of local host, remote host, port, user
 
 ```text
 1. Config parse, final pass:  ssh-unique-key-conn reset %C
-      removes conn/%C, conn/%C.k, conn/%C.a left by an earlier connection;
+      removes conn/%C/ and conn/%C.a left by an earlier connection;
       if SSH_AUTH_SOCK is a live socket, notes it as conn/%C.e
 2. ssh connects and receives the server's host key
-3. Verification:              ssh-unique-key-conn known HOSTNAME %K %t %H %n %C
+3. Verification:              ssh-unique-key-conn known HOSTNAME %K %t %H %n %C %r
       h = sha256("<type> <base64>")           (same derivation as the UUID)
       by-key/h exists, inside host-uuid/  →  PROVISIONED HOST
-          name registered to a different host?  → say nothing, link nothing
-          else  conn/%C → that host's directory
+          name registered to a different host?  → say nothing, fill nothing
+          else  slot 1 → that host's key for user %r; no other slot, no agent
                 register the name in by-host/ if it was not (history: link-name)
                 print "<%H> <type> <key>"    (vouch for the key under this name)
       otherwise                            →  NOT OURS
-          name registered in by-host/?       → link nothing
-          else  conn/%C.k → ~/.ssh
-                conn/%C.a → the user's agent socket, if there is one
+          name registered in by-host/?       → fill nothing
+          else  slots 1… → what plain ssh would use for this login:
+                  a hand-made by-host/<name>/<user>/identity first, then the
+                  IdentityFile list `ssh -G` gives for user@name on the
+                  user's config with our block removed (their own lines, or
+                  ssh's defaults when they have none), tokens expanded,
+                  existing files only
+                conn/%C.a → the agent plain ssh would use, if any
                 print nothing                (ssh falls back to known_hosts)
 4. Authentication: ssh opens the IdentityFile paths and the IdentityAgent
    socket now — after step 3 — so they resolve through the links just made
 ```
 
-Step 4's ordering is the mechanism: ssh fixes the *paths* when it parses the config, but reads private keys and connects to the agent only when it authenticates. A path that does not exist at that moment is skipped silently.
+Step 4's ordering is the mechanism: ssh fixes the *paths* when it parses the config, but reads private keys and connects to the agent only when it authenticates.
+
+**Why slots, filled from the top.** ssh reports every configured identity file it tries that does not exist (`no such identity: …`, at its default log level), while a missing file it never reaches is silent. The slots are therefore filled in order and only with files that exist: when a login succeeds, ssh never reaches an empty slot. When every offered key is refused, ssh does go on into the empty slots and reports each (at most three lines, then "Permission denied"); there is no filler a slot could point at that ssh skips silently (`/dev/null` reports "invalid format", a directory a permissions warning).
 
 **Shortcut for pairs already known.** A name that is registered in `by-host/` needs none of this: its `pinned.conf` already fixes the pin, the identity and the agent at parse time. That file therefore sets `Tag ssh-unique-key-pinned`, and the block's section is `Match final !tagged ssh-unique-key-pinned exec …`. ssh tests Match criteria left to right, so for a pinned name the helper is never started and none of the section's lines apply. Measured on the development machine, parsing the config for a pinned name costs the same as with no block at all (7.9 ms against 7.5 ms); for a name that is not pinned the helper adds about 30 ms across its three runs. Since a new name for a provisioned host is registered on first contact, each host/name pair pays that once.
 
@@ -280,9 +284,9 @@ Step 4's ordering is the mechanism: ssh fixes the *paths* when it parses the con
 | not in the store, in `known_hosts` | — | login, classical key or agent | classical |
 | not in the store, unknown | — | refused / prompt, as plain ssh | none |
 
-**Classical fallback.** Configuring any `IdentityFile` turns off ssh's built-in default key list, so the block lists the default names itself — through `conn/%C.k`, which only exists for a server that is not in the store. A provisioned host is therefore never shown `~/.ssh/id_*`, not even when its own key is refused. A key the user lists directly in their own config (`IdentityFile ~/.ssh/work`) is outside this and *is* listed for every host; `install.sh` points such lines out and shows the switched spelling, `IdentityFile "…/conn/%C.k/work"`.
+**Classical fallback.** Configuring any `IdentityFile` turns off ssh's built-in default key list, so the slots carry, for a server that is not in the store, exactly the files plain ssh would have used — the user's own `IdentityFile` lines when they have any, ssh's defaults otherwise. A user who names their own keys therefore does not get `~/.ssh/id_*` added for ordinary hosts (an earlier version listed the default names for every ordinary host). A provisioned host is never shown any of these, not even when its own key is refused. A key the user lists in their own config for every host *is* listed for provisioned hosts as well (those lines come after the block); `install.sh` and `ssh-doctor` point such lines out and suggest moving them under `Match !tagged ssh-unique-key-pinned`, which pinned names skip and the helper still reads for ordinary hosts.
 
-**Agent.** Agent keys are offered before file keys, so an agent that is reachable is a leak to a provisioned host no matter what else is configured. The block's `IdentityAgent` therefore points at `conn/%C.a`, which exists only for a server that is not in the store. Which socket it links to is the user's own choice, discovered per host: the `IdentityAgent` their config sets for that name (asked of ssh itself, `ssh -G`, on the config with our block removed — only when the config has an `IdentityAgent` or `Include` line at all), else the `SSH_AUTH_SOCK` noted in step 1, else none. Step 1 has to note it because ssh replaces `SSH_AUTH_SOCK` in its own environment once it applies an `IdentityAgent` line.
+**Agent.** Agent keys are offered before file keys, so an agent that is reachable is a leak to a provisioned host no matter what else is configured. The block's `IdentityAgent` therefore points at `conn/%C.a`, which exists only for a server that is not in the store. Which socket it links to is the user's own choice, discovered per host: the `IdentityAgent` their config sets for that name (from the same `ssh -G` call that gives the identity list), else the `SSH_AUTH_SOCK` noted in step 1, else none. Step 1 has to note it because ssh replaces `SSH_AUTH_SOCK` in its own environment once it applies an `IdentityAgent` line.
 
 **What the helper must never get wrong.** Its stdout is read by ssh as trusted `known_hosts` lines, so:
 
@@ -298,10 +302,12 @@ Step 4's ordering is the mechanism: ssh fixes the *paths* when it parses the con
 - Per-host *options* (`Port`, `ProxyJump`, legacy algorithms) are read when the config is parsed, before the key is known; under a never-provisioned name they do not apply to the first connection. They do from the second, once the name is registered.
 - A registered name takes on the host's whole `config`, including a `Port` set for another route to it.
 - Two simultaneous connections with the same name, port and user share one `%C` and can race on the links.
-- Certificates next to a classical key (`id_x-cert.pub`) are loaded when the config is parsed, so certificate authentication with a classical key does not work through `conn/%C.k`. Such keys can be listed directly, at the cost described above.
+- Certificates (`<key>-cert.pub`) are loaded when the config is parsed, before the slots are filled, so certificate authentication through a slot does not work. A certificate the user's own config lists is still used through that config's own lines.
+- At most four keys go through the slots; any further keys the user's config lists are still offered by those lines themselves, after the slots.
+- An `IdentityFile` path using a token the helper does not expand (anything but `%d %u %r %h %n %p %%` and `~`) is not put in a slot.
 - `ForwardAgent yes` to a provisioned host has no agent to forward; name the socket explicitly (`ssh-conf <host> ForwardAgent <path>`).
 - `Match final` makes ssh parse its configuration twice, so any `Match exec` in the user's own config runs twice per connection.
-- For a name that is not pinned, the helper runs three times per connection (reset, and two calls from ssh during verification), four with agent discovery. Pinned names start no process (see the shortcut above).
+- For a name that is not pinned, the helper runs three times per connection (reset, and two calls from ssh during verification) and, for a server that is not in the store, asks `ssh -G` once. Pinned names start no process (see the shortcut above).
 
 ### Token semantics
 

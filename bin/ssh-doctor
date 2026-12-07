@@ -252,7 +252,7 @@ else
         shared=$(shared_identity_files "$CFG" "$first")
         if [ -n "$shared" ]; then
             warnc "your config lists keys for every host, so a provisioned host can be shown them: $(printf '%s\n' "$shared" | paste -sd ' ' -)" \
-                "list them through the switch instead: IdentityFile \"$BASE_DIR/conn/%C.k/<file>\""
+                "move those IdentityFile lines under: Match !tagged ssh-unique-key-pinned"
         fi
     fi
 
