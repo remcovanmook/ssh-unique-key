@@ -83,6 +83,8 @@ if [ -d "$CANONICAL" ]; then
         warn "Diff between new scan (left) and stored keys (right):"
         diff <(echo "$SCAN_SORTED") "$CANONICAL/known_host_keys" || true
         
+        warn "If you expected this (the server was reinstalled or re-keyed), check the new"
+        warn "fingerprint with the server itself, then accept it with: ssh-rotate $HOST_NAME"
         err "SECURITY WARNING: Host keys have changed! Possible MITM."
     else
         info "Host verification passed."
