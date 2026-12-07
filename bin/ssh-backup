@@ -1,5 +1,16 @@
 #!/bin/bash
-set -e
+# ssh-backup — archive the key store, encrypted by default.
+#
+# The store holds every private key you have, so the archive is encrypted
+# with GnuPG unless you explicitly ask for plaintext: the tar stream is piped
+# straight into gpg, and no unencrypted copy is ever written to disk. The
+# output file is created with mode 0600 and never overwrites an existing one.
+#
+# Installed code (bin/, lib/) and transient state (conn/, tmp/, locks, the
+# host-key index) are left out: install.sh and ssh-restore regenerate them.
+set -u
+set -o pipefail
+umask 077
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -12,35 +23,101 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
 usage() {
-    echo "Usage: ssh-backup [-o output_file.tar.gz]"
-    echo "  -V, --verbose   Enable verbose output"
-    echo "  -h, --help      Show this help message"
-    echo "  -v, --version   Show version information"
-    exit 0
+    cat <<'EOF'
+Usage: ssh-backup [options]
+
+Archives your key store (~/.ssh/unique_keys). The archive is encrypted with
+GnuPG: by default you are asked for a passphrase.
+
+Options:
+  -o <file>               Write the archive here (default:
+                          ~/ssh-unique-keys-backup-<date>.tar.gz.gpg)
+  --recipient <key>       Encrypt to this GnuPG key instead of a passphrase
+                          (repeatable)
+  --passphrase-file <f>   Read the passphrase from a file (for scripts)
+  --no-encrypt            Write a PLAINTEXT archive. It contains every private
+                          key you have; only for storage that is encrypted
+                          already.
+  -V, --verbose           Enable verbose output
+  -h, --help              Show this help message
+  -v, --version           Show version information
+EOF
+    exit "${1:-0}"
 }
 
-OUTPUT_FILE="${HOME}/ssh-unique-keys-backup-$(date +%Y%m%d).tar.gz"
-
-while [[ $# -gt 0 ]]; do
+OUTPUT_FILE=""; ENCRYPT=1; PASSFILE=""; RECIPIENTS=()
+while [ "$#" -gt 0 ]; do
     case "$1" in
-        -h|--help) usage ;;
+        -h|--help) usage 0 ;;
         -v|--version) show_version ;;
         -V|--verbose) VERBOSE=1; shift ;;
-        -o) OUTPUT_FILE="$2"; shift 2 ;;
-        *) usage ;;
+        -o) [ "$#" -ge 2 ] || usage 1; OUTPUT_FILE="$2"; shift 2 ;;
+        --recipient) [ "$#" -ge 2 ] || usage 1; RECIPIENTS+=("$2"); shift 2 ;;
+        --passphrase-file) [ "$#" -ge 2 ] || usage 1; PASSFILE="$2"; shift 2 ;;
+        --no-encrypt) ENCRYPT=0; shift ;;
+        *) echo "Unknown argument $1" >&2; usage 1 ;;
     esac
 done
 
-if [ ! -d "$BASE_DIR" ]; then
-    err "Directory $BASE_DIR does not exist."
+[ -d "$BASE_DIR" ] || err "There is no key store to back up ($BASE_DIR)."
+if [ "$ENCRYPT" -eq 0 ] && { [ "${#RECIPIENTS[@]}" -gt 0 ] || [ -n "$PASSFILE" ]; }; then
+    err "--no-encrypt cannot be combined with --recipient or --passphrase-file."
 fi
+if [ "${#RECIPIENTS[@]}" -gt 0 ] && [ -n "$PASSFILE" ]; then
+    err "Use either --recipient or --passphrase-file, not both."
+fi
+if [ -n "$PASSFILE" ] && [ ! -r "$PASSFILE" ]; then err "Cannot read $PASSFILE."; fi
 
-echo "Backing up $BASE_DIR to $OUTPUT_FILE..."
+if [ "$ENCRYPT" -eq 1 ]; then
+    if ! gpg --version >/dev/null 2>&1; then
+        err "GnuPG (gpg) is needed to encrypt the backup and was not found. Install it, or pass --no-encrypt if the archive will only ever sit on encrypted storage."
+    fi
+    [ -n "$OUTPUT_FILE" ] || OUTPUT_FILE="${HOME}/ssh-unique-keys-backup-$(date +%Y%m%d-%H%M%S).tar.gz.gpg"
+else
+    [ -n "$OUTPUT_FILE" ] || OUTPUT_FILE="${HOME}/ssh-unique-keys-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+fi
+case "$OUTPUT_FILE" in -*) OUTPUT_FILE="./$OUTPUT_FILE" ;; esac
+if [ -e "$OUTPUT_FILE" ] || [ -L "$OUTPUT_FILE" ]; then
+    err "$OUTPUT_FILE already exists; not overwriting it."
+fi
+case "$(cd "$(dirname "$OUTPUT_FILE")" 2>/dev/null && pwd -P)/" in
+    "$(cd "$BASE_DIR" && pwd -P)/"*) err "Write the backup outside the store itself." ;;
+esac
 
-tar -czf "$OUTPUT_FILE" \
-    -C "$(dirname "$BASE_DIR")" \
-    --exclude="conf.d" \
-    "$(basename "$BASE_DIR")"
+# Partial output is removed on any failure.
+DONE=0
+trap '[ "$DONE" -eq 1 ] || rm -f "$OUTPUT_FILE"' EXIT
 
-echo "Backup complete: $OUTPUT_FILE"
-log_event "backup" "all" "Created backup at $OUTPUT_FILE"
+store_tar() {
+    tar -czf - -C "$(dirname "$BASE_DIR")" \
+        --exclude "unique_keys/bin" --exclude "unique_keys/lib" \
+        --exclude "unique_keys/tmp" --exclude "unique_keys/conn" \
+        --exclude "unique_keys/by-key" \
+        --exclude "unique_keys/.rehost.lock" --exclude "unique_keys/rehost.journal" \
+        --exclude ".rotate.lock" \
+        "$(basename "$BASE_DIR")"
+}
+
+if [ "$ENCRYPT" -eq 1 ]; then
+    GPG_ARGS=(--yes --output "$OUTPUT_FILE")
+    if [ "${#RECIPIENTS[@]}" -gt 0 ]; then
+        GPG_ARGS+=(--batch --encrypt)
+        for r in "${RECIPIENTS[@]}"; do GPG_ARGS+=(--recipient "$r"); done
+    else
+        GPG_ARGS+=(--symmetric --cipher-algo AES256)
+        [ -n "$PASSFILE" ] && GPG_ARGS+=(--batch --pinentry-mode loopback --passphrase-file "$PASSFILE")
+    fi
+    info "Backing up $BASE_DIR, encrypted, to $OUTPUT_FILE..."
+    # gpg creates the file itself; the umask above keeps it 0600.
+    store_tar | gpg "${GPG_ARGS[@]}" || err "Backup failed; nothing was kept."
+else
+    warn "Writing a PLAINTEXT archive: it contains every private key in the store."
+    warn "Keep it only on storage that is encrypted, and delete it when done."
+    ( set -o noclobber; store_tar > "$OUTPUT_FILE" ) || err "Backup failed; nothing was kept."
+fi
+chmod 600 "$OUTPUT_FILE"
+DONE=1
+
+info "Backup complete: $OUTPUT_FILE"
+log_event "backup" "all" "Created $([ "$ENCRYPT" -eq 1 ] && echo encrypted || echo PLAINTEXT) backup at $OUTPUT_FILE"
+exit 0

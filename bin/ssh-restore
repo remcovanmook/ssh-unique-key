@@ -1,5 +1,23 @@
 #!/bin/bash
-set -e
+# ssh-restore — replace the key store with the contents of a backup.
+#
+# An archive is untrusted input until proven otherwise, and this one ends up
+# next to your SSH configuration. So it is never extracted into place:
+#
+#   1. decrypted (GnuPG) if needed, into a private staging directory;
+#   2. its member list is checked: everything under unique_keys/, no "..",
+#      no absolute paths, only files, directories and symbolic links;
+#   3. extracted into the staging directory, where every symbolic link is
+#      checked to stay inside the store (absolute links from the machine the
+#      backup was made on are rewritten to this store's location);
+#   4. only then swapped in. The current store is moved aside, not deleted,
+#      and its installed code (bin/, lib/) carried over.
+#
+# Pin files and the host-key index contain absolute paths, so they are
+# rebuilt for the restored location.
+set -u
+set -o pipefail
+umask 077
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -12,49 +30,180 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
 usage() {
-    echo "Usage: ssh-restore -i input_file.tar.gz"
-    echo "WARNING: This will overwrite existing keys in $BASE_DIR"
-    echo "  -V, --verbose   Enable verbose output"
-    echo "  -h, --help      Show this help message"
-    echo "  -v, --version   Show version information"
-    exit 0
+    cat <<'EOF'
+Usage: ssh-restore [options] <archive>
+
+Replaces your key store with the contents of a backup made by ssh-backup.
+The current store is kept next to it as unique_keys.pre-restore-<time>.
+
+Options:
+  -i <archive>            The archive (same as giving it as an argument)
+  --passphrase-file <f>   Read the passphrase from a file (for scripts)
+  --yes                   Do not ask for confirmation
+  -V, --verbose           Enable verbose output
+  -h, --help              Show this help message
+  -v, --version           Show version information
+EOF
+    exit "${1:-0}"
 }
 
-INPUT_FILE=""
-
-while [[ $# -gt 0 ]]; do
+INPUT_FILE=""; PASSFILE=""; ASSUME_YES=0
+while [ "$#" -gt 0 ]; do
     case "$1" in
-        -h|--help) usage ;;
+        -h|--help) usage 0 ;;
         -v|--version) show_version ;;
         -V|--verbose) VERBOSE=1; shift ;;
-        -i) INPUT_FILE="$2"; shift 2 ;;
-        *) usage ;;
+        -i) [ "$#" -ge 2 ] || usage 1; INPUT_FILE="$2"; shift 2 ;;
+        --passphrase-file) [ "$#" -ge 2 ] || usage 1; PASSFILE="$2"; shift 2 ;;
+        --yes) ASSUME_YES=1; shift ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) [ -z "$INPUT_FILE" ] || usage 1; INPUT_FILE="$1"; shift ;;
     esac
 done
+[ -n "$INPUT_FILE" ] || usage 1
+[ -f "$INPUT_FILE" ] && [ -r "$INPUT_FILE" ] || err "Cannot read $INPUT_FILE."
+if [ -n "$PASSFILE" ] && [ ! -r "$PASSFILE" ]; then err "Cannot read $PASSFILE."; fi
 
-if [ -z "$INPUT_FILE" ]; then usage; fi
-if [ ! -f "$INPUT_FILE" ]; then err "Backup file not found."; fi
+mkdir -p -m 700 "$(dirname "$BASE_DIR")" || err "Cannot create $(dirname "$BASE_DIR")."
+# Staging next to the store: same file system, so the final swap is a rename.
+STAGE=$(mktemp -d "$(dirname "$BASE_DIR")/.sshuk-restore.XXXXXX") || err "Cannot create a staging directory."
+trap 'rm -rf "$STAGE"' EXIT
+reject() { err "Not restoring: $*. Nothing was changed."; }
 
-warn "This will overwrite configuration and keys in $BASE_DIR"
-read -p "Are you sure? (y/N) " confirm
-if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then exit 1; fi
-
-if [ -d "$BASE_DIR" ]; then
-    SAFETY_BACKUP="${BASE_DIR}.pre-restore-$(date +%s)"
-    echo "Moving current directory to $SAFETY_BACKUP..."
-    mv "$BASE_DIR" "$SAFETY_BACKUP"
+# --- 1. Decrypt -------------------------------------------------------------------
+TARBALL="$INPUT_FILE"
+if [ "$(head -c 2 "$INPUT_FILE" | od -An -tx1 | tr -d ' \n')" != "1f8b" ]; then
+    gpg --version >/dev/null 2>&1 || reject "the archive is encrypted and GnuPG (gpg) was not found"
+    GPG_ARGS=(--quiet --yes --output "$STAGE/archive.tar.gz" --decrypt)
+    [ -n "$PASSFILE" ] && GPG_ARGS=(--batch --pinentry-mode loopback --passphrase-file "$PASSFILE" "${GPG_ARGS[@]}")
+    info "Decrypting $INPUT_FILE..."
+    gpg "${GPG_ARGS[@]}" "$INPUT_FILE" || reject "it could not be decrypted"
+    TARBALL="$STAGE/archive.tar.gz"
 fi
 
-mkdir -p "$BASE_DIR"
-echo "Restoring from $INPUT_FILE..."
+# --- 2. Check the member list -----------------------------------------------------
+NAMES=$(tar -tzf "$TARBALL" 2>/dev/null) || reject "it is not a readable .tar.gz archive"
+LONG=$(tar -tvzf "$TARBALL" 2>/dev/null) || reject "it is not a readable .tar.gz archive"
+while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    case "$m" in
+        unique_keys|unique_keys/|unique_keys/*) ;;
+        *) reject "it contains an entry outside unique_keys/ ($m)" ;;
+    esac
+    case "/$m/" in */../*) reject "it contains a '..' path ($m)" ;; esac
+done <<< "$NAMES"
+while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "${line:0:1}" in
+        -|d|l) ;;
+        *) reject "it contains an entry that is not a file, directory or link" ;;
+    esac
+    case "$line" in *" link to "*) reject "it contains a hard link" ;; esac
+done <<< "$LONG"
+printf '%s\n' "$NAMES" | grep -qE '^unique_keys/host-uuid/?$|^unique_keys/host-uuid/' ||
+    reject "it does not look like an ssh-unique-key backup (no host-uuid/)"
 
-tar -xzf "$INPUT_FILE" -C "$(dirname "$BASE_DIR")"
+# --- Confirm ------------------------------------------------------------------------
+N_HOSTS=$(printf '%s\n' "$NAMES" | sed -n 's#^unique_keys/host-uuid/\([0-9a-f]\{64\}\)/\{0,1\}$#\1#p' | sort -u | grep -c .)
+if [ "$ASSUME_YES" -eq 0 ]; then
+    [ -t 0 ] || reject "confirmation needed: run it at a terminal, or pass --yes"
+    warn "This replaces the key store in $BASE_DIR with the $N_HOSTS host(s) in the backup."
+    warn "The current store is kept as $BASE_DIR.pre-restore-<time>."
+    read -r -p "Restore? (y/N) " confirm
+    [ "$confirm" = "y" ] || [ "$confirm" = "Y" ] || { info "Not restored."; exit 1; }
+fi
 
+# --- 3. Extract into staging and check every link -------------------------------------
+mkdir -m 700 "$STAGE/x"
+( cd "$STAGE/x" && tar -xzf "$TARBALL" ) || reject "extraction failed"
+rm -f "$STAGE/archive.tar.gz"
+X="$STAGE/x"
+[ -d "$X/unique_keys/host-uuid" ] || reject "it does not contain host-uuid/"
+if [ -n "$(find "$X" \( -type b -o -type c -o -type p -o -type s \) -print 2>/dev/null | head -1)" ]; then
+    reject "it contains special files"
+fi
+
+# normpath PATH -> PATH with "." and ".." resolved textually; "!" if it
+# climbs above its root.
+normpath() {
+    printf '%s\n' "$1" | awk -F/ '{
+        n = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i == "" || $i == ".") continue
+            if ($i == "..") { if (n == 0) { print "!"; exit } n--; continue }
+            p[++n] = $i
+        }
+        s = ""; for (i = 1; i <= n; i++) s = s (i > 1 ? "/" : "") p[i]
+        print s
+    }'
+}
+
+while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    t=$(readlink "$l")
+    case "$t" in
+        /*)
+            # A link made on the machine the backup came from. Only links into
+            # that machine's store are meaningful; point them at this one.
+            case "$t" in
+                */.ssh/unique_keys/*) ln -sfn "$BASE_DIR/${t#*/.ssh/unique_keys/}" "$l" ;;
+                */.ssh/unique_keys) ln -sfn "$BASE_DIR" "$l" ;;
+                *) reject "a link points outside the store (${l#"$X"/} -> $t)" ;;
+            esac
+            ;;
+        *)
+            rel="${l#"$X"/}"
+            case "$(normpath "$(dirname "$rel")/$t")" in
+                unique_keys/*) ;;
+                *) reject "a link points outside the store (${rel} -> $t)" ;;
+            esac
+            ;;
+    esac
+done <<< "$(find "$X/unique_keys" -type l -print)"
+
+# Regenerated or installed, never restored.
+rm -rf "$X/unique_keys/bin" "$X/unique_keys/lib" "$X/unique_keys/tmp" "$X/unique_keys/conn" \
+       "$X/unique_keys/by-key" "$X/unique_keys/.rehost.lock" "$X/unique_keys/rehost.journal"
+find "$X/unique_keys" -name .rotate.lock -prune -exec rm -rf {} + 2>/dev/null
+
+# --- 4. Swap -------------------------------------------------------------------------
+for d in bin lib; do
+    if [ -d "$BASE_DIR/$d" ]; then cp -Rp "$BASE_DIR/$d" "$X/unique_keys/$d" || reject "could not carry over $d/"; fi
+done
+ASIDE=""
+if [ -d "$BASE_DIR" ]; then
+    ASIDE="$BASE_DIR.pre-restore-$(date +%Y%m%d-%H%M%S)"
+    mv "$BASE_DIR" "$ASIDE" || reject "could not move the current store aside"
+fi
+if ! mv "$X/unique_keys" "$BASE_DIR"; then
+    [ -n "$ASIDE" ] && mv "$ASIDE" "$BASE_DIR"
+    reject "could not move the restored store into place"
+fi
+
+# --- Regenerate ----------------------------------------------------------------------
 chmod 700 "$BASE_DIR"
-find "$BASE_DIR" -type d -exec chmod 700 {} \;
-find "$BASE_DIR" -type f -name "id_*" -exec chmod 600 {} \;
-find "$BASE_DIR" -type f -name "*.pub" -exec chmod 644 {} \;
-find "$BASE_DIR" -type f -name "config" -exec chmod 600 {} \;
+find "$BASE_DIR" -type d -exec chmod 700 {} +
+find "$BASE_DIR" -type f \( -name identity -o -name 'id_*' -o -name config -o -name '*.conf' -o -name history.log -o -name '.type' -o -name '.issuer' \) ! -name '*.pub' -exec chmod 600 {} +
+find "$BASE_DIR" -type f \( -name '*.pub' -o -name known_host_keys \) -exec chmod 644 {} +
+mkdir -p -m 700 "$KEY_DIR"
+N_PINNED=0
+for d in "$UUID_DIR"/*/; do
+    d=${d%/}
+    while IFS= read -r l; do [ -n "$l" ] && rm -f "$l"; done <<< "$(nested_host_links "$d")"
+    [ -f "$d/known_host_keys" ] || continue
+    if write_host_pin "$d" && index_host_keys "$d"; then
+        N_PINNED=$((N_PINNED + 1))
+    else
+        warn "Could not pin $(basename "$d") (no usable stored host keys)."
+    fi
+done
+rm -f "$BASE_DIR/trusted.conf" 2>/dev/null
 
-echo "Restore complete."
-log_event "restore" "all" "Restored from $INPUT_FILE"
+log_event "restore" "all" "Restored $N_PINNED host(s) from $INPUT_FILE"
+info "Restored $N_PINNED host(s) from $INPUT_FILE."
+[ -n "$ASIDE" ] && info "The previous store is kept at $ASIDE."
+if [ ! -f "$HOME/.ssh/config" ] || ! grep -qxF "# --- SSH-UNIQUE-KEY START ---" "$HOME/.ssh/config"; then
+    warn "~/.ssh/config has no ssh-unique-key block: run ./install.sh so ssh uses the restored keys."
+fi
+info "Check the result with: ssh-doctor"
+exit 0
