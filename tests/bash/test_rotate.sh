@@ -259,6 +259,36 @@ check "a dry run needs no confirmation" [ "$STATUS" -eq 0 ]
 run --all --yes
 check "--yes rotates" [ "$STATUS" -eq 0 ] && [ "$(keytype "$ID.pub")" = "ED25519" ]
 
+if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
+    new_case "post-quantum hybrid (ML-DSA-44 + Ed25519) when the server offers it"
+    add_host alpha.test a; add_user root ed25519
+    echo "ssh-mldsa44-ed25519,ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+    run --upgrade root@alpha.test
+    check "exit 0" [ "$STATUS" -eq 0 ]
+    check "ed25519 upgraded to the hybrid" [ "$(keytype "$ID.pub")" = "MLDSA44-ED25519" ]
+    check "private and public match" pair_matches "$ID"
+    check "new key authorized" remote_has "$ID.pub"
+    refute "old ed25519 key still authorized" remote_has "$OLD"
+    run --upgrade root@alpha.test
+    check "a hybrid key is already the strongest" grep -q "^skipped.*already the strongest" <<<"$OUT"
+
+    new_case "no hybrid when the server does not offer it"
+    add_host alpha.test a; add_user root ed25519
+    run --upgrade root@alpha.test
+    check "skipped: ed25519 is the best this server takes" grep -q "^skipped.*already the strongest" <<<"$OUT"
+
+    new_case "a server that advertises the hybrid but rejects it: back to ed25519"
+    add_host alpha.test a; add_user root rsa 2048
+    echo "ssh-mldsa44-ed25519,ssh-ed25519,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+    echo "MLDSA44-ED25519" > "$FAKE_REMOTE/reject_types"
+    run root@alpha.test
+    check "exit 0" [ "$STATUS" -eq 0 ]
+    check "fell back to ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+    refute "rejected hybrid key left on the server" grep -q "^ssh-mldsa44-ed25519 " "$FAKE_REMOTE/home/.ssh/authorized_keys"
+else
+    echo "  [SKIP] this OpenSSH has no ssh-mldsa44-ed25519: post-quantum rotation not tested"
+fi
+
 new_case "stored host keys in the old two-column format"
 add_host alpha.test a; add_user root rsa 2048
 awk '{print $2" "$3}' "$UUID_PATH/known_host_keys" > "$UUID_PATH/kh.tmp" && mv "$UUID_PATH/kh.tmp" "$UUID_PATH/known_host_keys"

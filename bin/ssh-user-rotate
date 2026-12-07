@@ -38,7 +38,10 @@ Usage: ssh-user-rotate [options] <user@host>     rotate one identity
        ssh-user-rotate [options] --all           rotate every identity
 
 Each identity gets a new key of the strongest type the host accepts
-(ed25519 > ecdsa > rsa-4096). A rotation never moves to a weaker type.
+(mldsa44-ed25519 > ed25519 > ecdsa > rsa-4096). A rotation never moves to a
+weaker type. mldsa44-ed25519 is a post-quantum hybrid (ML-DSA-44 plus
+Ed25519); it is used only when both this machine's OpenSSH and the server
+support it.
 Template-linked identities (hardware keys, OpenPubKey) are skipped.
 
 Options:
@@ -101,8 +104,14 @@ emit_result() {
 # Strength of a key this script would generate, by family. The single table
 # that defines "stronger": extend here when OpenSSH gains new key types.
 new_key_rank() {
-    case "$1" in ed25519) echo 40 ;; ecdsa) echo 30 ;; rsa) echo 20 ;; *) echo -1 ;; esac
+    case "$1" in mldsa44-ed25519) echo 50 ;; ed25519) echo 40 ;; ecdsa) echo 30 ;; rsa) echo 20 ;; *) echo -1 ;; esac
 }
+# The ssh-keygen -t name for a family.
+keygen_type() {
+    case "$1" in mldsa44-ed25519) echo "ssh-mldsa44-ed25519" ;; *) echo "$1" ;; esac
+}
+# Can this machine's OpenSSH make and use keys of TYPE (an ssh -Q key name)?
+local_supports() { ssh -Q key 2>/dev/null | grep -qxF -- "$1"; }
 new_key_label() {
     case "$1" in rsa) echo "rsa-4096" ;; ecdsa) echo "ecdsa-256" ;; *) echo "$1" ;; esac
 }
@@ -321,6 +330,10 @@ rotate_one() {
     esac
     ALGS=$(printf '%s\n' "$PROBE" | sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' | head -1)
     if [ -n "$ALGS" ]; then
+        # Post-quantum hybrid first, when both ends support it.
+        case ",$ALGS," in *,ssh-mldsa44-ed25519,*)
+            local_supports ssh-mldsa44-ed25519 && SUPPORTED="$SUPPORTED mldsa44-ed25519" ;;
+        esac
         case ",$ALGS," in *,ssh-ed25519,*) SUPPORTED="$SUPPORTED ed25519" ;; esac
         case ",$ALGS," in *,ecdsa-sha2-nistp*) SUPPORTED="$SUPPORTED ecdsa" ;; esac
         case ",$ALGS," in *,rsa-sha2-512,*|*,rsa-sha2-256,*) SUPPORTED="$SUPPORTED rsa" ;; esac
@@ -341,7 +354,7 @@ rotate_one() {
     # --upgrade, strictly stronger. The current family is the last resort
     # because it demonstrably works today.
     local CANDIDATES="" r
-    case "$CUR_FAMILY" in ed25519|ecdsa|rsa)
+    case "$CUR_FAMILY" in mldsa44-ed25519|ed25519|ecdsa|rsa)
         case " $SUPPORTED " in *" $CUR_FAMILY "*) ;; *) SUPPORTED="$SUPPORTED $CUR_FAMILY" ;; esac ;;
     esac
     for t in $SUPPORTED; do
@@ -404,7 +417,7 @@ rotate_one() {
         if [ "$t" = "rsa" ]; then
             ssh-keygen -q -t rsa -b 4096 -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
         else
-            ssh-keygen -q -t "$t" -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
+            ssh-keygen -q -t "$(keygen_type "$t")" -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
         fi
         if [ ! -f "$NEXT" ] || [ ! -f "$NEXT.pub" ]; then
             discard_next; finish failed "ssh-keygen failed; nothing changed"

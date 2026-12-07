@@ -343,7 +343,8 @@ json_str() {
 
 # key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
 # KI_RANK is the strength ladder ssh-user-rotate and ssh-list share:
-# ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072 10 > dsa 0;
+# mldsa44-ed25519 50 > ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072
+# 10 > dsa 0;
 # -1 for hardware-backed and unknown keys. Below 20 is "weak".
 key_info() {
     local line type
@@ -354,6 +355,8 @@ key_info() {
     case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
     type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
     case "$type" in
+        # Post-quantum hybrid: ML-DSA-44 and Ed25519 in one key (OpenSSH 10.6+).
+        MLDSA44-ED25519) KI_FAMILY="mldsa44-ed25519"; KI_RANK=50; KI_LABEL="mldsa44-ed25519" ;;
         ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
         ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
         RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
