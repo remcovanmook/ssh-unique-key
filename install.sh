@@ -93,13 +93,15 @@ do_install() {
     find "$SOURCE_DIR" -maxdepth 1 -type f -not -name '.*' -exec cp -f {} "$INSTALL_LIB/" \;
     chmod +x "$INSTALL_LIB"/*
 
-    # Copy lib/ assets (ssh-ui.py, requirements-ui.txt, ui/*)
+    # Copy lib/ assets (ssh-ui.py, ssh_ui/ package, ui/*)
     LIB_SRC_DIR="$(dirname "$SOURCE_DIR")/lib"
     LIB_DEST_DIR="$(dirname "$INSTALL_LIB")/lib"
     msg "Installing lib assets to $LIB_DEST_DIR..."
     mkdir -p "$LIB_DEST_DIR"
     cp -f "$LIB_SRC_DIR/ssh-ui.py" "$LIB_DEST_DIR/"
-    cp -f "$LIB_SRC_DIR/requirements-ui.txt" "$LIB_DEST_DIR/"
+    # The stdlib-only Python package behind ssh-ui
+    mkdir -p "$LIB_DEST_DIR/ssh_ui"
+    find "$LIB_SRC_DIR/ssh_ui" -maxdepth 1 -type f -name '*.py' -exec cp -f {} "$LIB_DEST_DIR/ssh_ui/" \;
 
     UI_SRC_DIR="$LIB_SRC_DIR/ui"
     UI_DEST_DIR="$LIB_DEST_DIR/ui"

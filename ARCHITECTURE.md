@@ -54,7 +54,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W1: UUID stability under partial scans.** Host UUID is `sha256(best-key)` selected from a sort of the full `ssh-keyscan` output. If a scan returns a subset of the host's keys, the "best" key may differ and the UUID changes — appearing as a new identity. The diff check in `ssh-new` catches this and aborts loudly, but the design is brittle.
 - **W2: Comment / config injection via `--comment`.** The `ssh-new --comment` text is interpolated into a `Match host %h exec "..."` line. Sanitisation strips single quotes and backslashes; the surface area is fragile and per-call. Should be replaced with a structured config writer that writes the text to a separate file and `cat`s it.
 - **W3: Triple command-construction.** The same operations are assembled three times: bash CLI argv, Python `subprocess.run` argv, shell-script strings in `launch_terminal_script`. Three opportunities for inconsistent escaping.
-- **W4: Inconsistent auth on web UI.** `before_request` enforces auth globally, but some endpoints re-check redundantly and `/deploy` does not; `url_for('login')` is called but no login route exists.
+- **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
 - **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. Rebuilt in Phase 5.
 
@@ -410,9 +410,10 @@ ssh-unique-key/
 │   └── ssh_ui/              ← stdlib-only package
 │       ├── __init__.py
 │       ├── server.py        ← ThreadingHTTPServer + router
-│       ├── auth.py          ← token, cookie, @require_auth
+│       ├── auth.py          ← token, cookie, verify_request
 │       ├── ws.py            ← RFC 6455 framing + handshake
 │       ├── pty_manager.py   ← active terminals, lifecycle, reader loop
+│       ├── terminal.py      ← WS PTY session protocol (spawn/input/resize)
 │       ├── handlers.py      ← HTTP handler functions per route
 │       ├── identity_scan.py ← filesystem walk → JSON
 │       ├── validators.py    ← input validation (paired with bin/_validators.inc.sh)

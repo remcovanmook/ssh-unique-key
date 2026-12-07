@@ -3,7 +3,7 @@
 Automatically manages unique SSH keypairs per host so you can't be tracked by your public key.
 
 **Important disclaimer**
-This package is in early stages of development, mistakes can and will happen that might interrupt your workflow or weaken your security stance. While to makes every effort to be as transparent and light touch as possible, it still makes changes to one of the most security-sensitive parts of your home directory - your SSH config. Always keep an eye out on what's going on with your SSH sessions. 
+This package is in early stages of development, mistakes can and will happen that might interrupt your workflow or weaken your security stance. While it makes every effort to be as transparent and light touch as possible, it still makes changes to one of the most security-sensitive parts of your home directory - your SSH config. Always keep an eye out on what's going on with your SSH sessions.
 
 ## The Problem
 
@@ -37,7 +37,7 @@ Options:
 
 The installer performs **no network fetches**: all web-UI assets (xterm.js) are vendored in the repo under `lib/ui/vendor/` with SHA-384 hashes recorded in `SHA384SUMS` and verified by `scripts/check vendor`.
 
-The web UI requires Python 3. Dependencies are installed automatically in a virtual environment on first run of `ssh-ui` (this dependency goes away in refactor Phase 1 — see [REFACTOR.md](REFACTOR.md)).
+The web UI runs on the system Python 3 (≥ 3.10), standard library only — no virtual environment, no `pip install`, ever.
 
 ## Quick Start
 
@@ -102,10 +102,10 @@ Starts a local web server on a random port (localhost only). A URL with a one-ti
 Features:
 
 - **Dashboard** — overview of all host identities, their users, and keys. Connect, rotate, or delete directly from the browser.
-- **Templates** — create and manage key templates.
+- **Templates** — create and manage key templates. Hardware key enrollment and opkssh login run in an embedded terminal.
 - **History** — searchable log of all operations.
 
-The embedded xterm.js terminal (hardware key enrollment, opkssh login flows) is **temporarily disabled**: socket.io-client is no longer shipped, and the terminal returns in refactor Phase 1 on a hand-rolled WebSocket ([REFACTOR.md](REFACTOR.md)). Interactive flows fall back to plain form submissions or the CLI until then.
+The embedded terminal is vendored xterm.js over the browser-native `WebSocket`, speaking to a hand-rolled RFC 6455 server in the stdlib Python backend — no socket.io, no web framework. It handles the interactive workflows (YubiKey touch prompts, OIDC browser login for opkssh) that would otherwise require the CLI.
 
 ## Architecture
 
