@@ -30,6 +30,7 @@ add_host() {
     local l="$1"; shift
     local dir="$K/host-uuid/$(printf '%064d' 0 | tr 0 "$l")" name
     mkdir -p "$dir/root"
+    ssh-keygen -q -t ed25519 -N "" -f "$dir/root/identity"
     ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/hostkey_$l"
     echo "x $(awk '{print $1" "$2}' "$SANDBOX/$N/hostkey_$l.pub")" > "$dir/known_host_keys"
     for name in "$@"; do ln -s "$dir" "$K/by-host/$name"; done
@@ -42,42 +43,70 @@ points_to() { [ "$(cd "$1" 2>/dev/null && pwd -P)" = "$(cd "$2" && pwd -P)" ]; }
 make_socket() { python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$1"; }
 
 # ---------------------------------------------------------------------------
-new_case "a stored key under a new name is vouched for and the name registered"
+new_case "a stored key under a new name: its own key in slot 1, nothing else"
 add_host a alpha.test
-known HOSTNAME "$KEY_a" ssh-ed25519 "[beta.test]:2222" beta.test "$C1"
+known HOSTNAME "$KEY_a" ssh-ed25519 "[beta.test]:2222" beta.test "$C1" root
 check "exit 0" [ "$STATUS" -eq 0 ]
 check "prints exactly one known_hosts line" [ "$OUT" = "[beta.test]:2222 ssh-ed25519 $KEY_a" ]
-check "connection points at the host" points_to "$K/conn/$C1" "$DIR_a"
+check "slot 1 is the host's key for that user" [ "$K/conn/$C1/1" -ef "$DIR_a/root/identity" ]
+check "with its public half" [ "$K/conn/$C1/1.pub" -ef "$DIR_a/root/identity.pub" ]
+refute "a second slot" [ -e "$K/conn/$C1/2" ]
+refute "agent made reachable" [ -e "$K/conn/$C1.a" ]
 check "name registered for next time" points_to "$K/by-host/beta.test" "$DIR_a"
 check "registration recorded in history" grep -q "link-name|beta.test|" "$K/history.log"
-refute "classical keys made reachable" [ -e "$K/conn/$C1.k" ]
-refute "agent made reachable" [ -e "$K/conn/$C1.a" ]
+known HOSTNAME "$KEY_a" ssh-ed25519 gamma.test gamma.test "$C1" nosuchuser
+check "a user without a key on the host gets no slot" [ -z "$(ls "$K/conn/$C1" 2>/dev/null)" ]
+known HOSTNAME "$KEY_a" ssh-ed25519 delta.test delta.test "$C1" "../x"
+check "a hostile user name gets no slot" [ -z "$(ls "$K/conn/$C1" 2>/dev/null)" ]
+check "but the key is still vouched for" [ "$OUT" = "delta.test ssh-ed25519 $KEY_a" ]
 
-new_case "a key that is not in the store gets classical behaviour"
+new_case "an ordinary host gets exactly ssh's default keys that exist"
 add_host a alpha.test
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
 ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/other"
-known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 plain.test plain.test "$C1"
+known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 plain.test plain.test "$C1" root
 check "prints nothing (no vouching)" [ -z "$OUT" ]
-check "classical keys reachable" points_to "$K/conn/$C1.k" "$HOME/.ssh"
-refute "points at a store host" [ -e "$K/conn/$C1" ]
+check "slot 1 is the default key" [ "$(readlink "$K/conn/$C1/1")" = "$HOME/.ssh/id_ed25519" ]
+refute "a slot for a default key that does not exist" [ -e "$K/conn/$C1/2" ]
 refute "name registered" [ -e "$K/by-host/plain.test" ]
 refute "agent link without an agent" [ -e "$K/conn/$C1.a" ]
+
+new_case "an ordinary host gets the user's own IdentityFile lines, not the defaults"
+add_host a alpha.test
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+mkdir -p "$HOME/.ssh/keys"; ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/keys/root@plain.test"
+printf '\nHost *\n    IdentityFile ~/.ssh/keys/%%r@%%h\n    IdentityFile ~/.ssh/keys/%%C\n' >> "$HOME/.ssh/config"
+ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/other"
+known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 plain.test plain.test "$C1" root
+check "slot 1 is the per-host key, tokens expanded" [ "$(readlink "$K/conn/$C1/1")" = "$HOME/.ssh/keys/root@plain.test" ]
+refute "the default key is offered too" grep -q "id_ed25519" <<<"$(ls -l "$K/conn/$C1")"
+refute "a slot for a path it cannot expand" [ -e "$K/conn/$C1/2" ]
+
+new_case "a hand-made entry's key comes first"
+add_host a alpha.test
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+mkdir -p "$K/by-host/hand.test/admin"; ssh-keygen -q -t ed25519 -N "" -f "$K/by-host/hand.test/admin/identity"
+ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/other"
+known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 hand.test hand.test "$C1" admin
+check "slot 1 is the hand-made key" [ "$(readlink "$K/conn/$C1/1")" = "$K/by-host/hand.test/admin/identity" ]
+check "slot 2 is the default key" [ "$(readlink "$K/conn/$C1/2")" = "$HOME/.ssh/id_ed25519" ]
 
 new_case "a name registered to another host is never satisfied by a stored key"
 add_host a alpha.test
 add_host b beta.test
-known HOSTNAME "$KEY_b" ssh-ed25519 alpha.test alpha.test "$C1"
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+known HOSTNAME "$KEY_b" ssh-ed25519 alpha.test alpha.test "$C1" root
 check "prints nothing" [ -z "$OUT" ]
-refute "connection linked" [ -e "$K/conn/$C1" ]
-refute "classical keys reachable" [ -e "$K/conn/$C1.k" ]
+refute "any slot" [ -e "$K/conn/$C1" ]
 check "registration unchanged" points_to "$K/by-host/alpha.test" "$DIR_a"
 
 new_case "a registered name answering with an unknown key gets nothing"
 add_host a alpha.test
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
 ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/other"
-known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 alpha.test alpha.test "$C1"
+known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 alpha.test alpha.test "$C1" root
 check "prints nothing" [ -z "$OUT" ]
-refute "classical keys reachable" [ -e "$K/conn/$C1.k" ]
+refute "any slot" [ -e "$K/conn/$C1" ]
 
 new_case "ORDER and ADDRESS invocations are ignored"
 add_host a alpha.test
@@ -120,14 +149,14 @@ h=$(printf 'ssh-ed25519 %s' "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" | shas
 ln -s "$HOME" "$K/by-key/$h"
 known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 new.test new.test "$C1"
 check "prints nothing" [ -z "$OUT" ]
-refute "connection linked outside the store" [ -e "$K/conn/$C1" ]
+refute "a slot into the store" [ -e "$K/conn/$C1/1" ] && [ "$(readlink "$K/conn/$C1/1")" != "${HOME}/.ssh/id_ed25519" ]
 
 new_case "reset forgets the previous connection and notes a running agent"
 add_host a alpha.test
 known HOSTNAME "$KEY_a" ssh-ed25519 beta.test beta.test "$C1"
 make_socket "$SANDBOX/$N/agent.sock"
 SSH_AUTH_SOCK="$SANDBOX/$N/agent.sock" "$HELPER" reset "$C1"
-refute "previous host link left" [ -e "$K/conn/$C1" ]
+refute "previous slots left" [ -e "$K/conn/$C1" ]
 check "agent noted" [ "$(readlink "$K/conn/$C1.e")" = "$SANDBOX/$N/agent.sock" ]
 "$HELPER" reset "$C1"
 refute "agent note kept when no agent is running" [ -L "$K/conn/$C1.e" ]

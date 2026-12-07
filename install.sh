@@ -45,10 +45,9 @@ BLOCK_START="# --- SSH-UNIQUE-KEY START ---"
 BLOCK_END="# --- SSH-UNIQUE-KEY END ---"
 
 CONN_HELPER="${INSTALL_LIB}/ssh-unique-key-conn"
-# The key file names plain ssh tries by default. Listing any IdentityFile
-# turns those defaults off, so the block lists them itself — through a link
-# that only exists for hosts the store does not know.
-CLASSIC_KEYS="id_rsa id_ecdsa id_ecdsa_sk id_ed25519 id_ed25519_sk"
+# Per-connection identity slots the helper fills (conn/%C/1 … conn/%C/N).
+# Must match SLOTS in bin/ssh-unique-key-conn.
+CONN_SLOTS=4
 # Set by verify_config_block to the most capable block this ssh accepts:
 #   "full-tag"  connect-time lookup by host key, skipped for names that are
 #               already pinned (Match !tagged; OpenSSH >= 9.4)
@@ -62,23 +61,25 @@ PINNED_TAG="ssh-unique-key-pinned"
 # explains each part; in short:
 #
 #   by-host/%h/pinned.conf   a NAME the store knows: pin, own key, no agent.
-#   by-host/%h/%r/identity   fallback for a hand-made by-host/<name>/
-#                            directory that has no pinned.conf.
-#   Match final exec …       every connection: ssh-unique-key-conn looks the
-#                            server's HOST KEY up while ssh verifies it.
-#                            conn/%C      -> the host's own directory, if the
-#                                            key is in the store;
-#                            conn/%C.k    -> ~/.ssh, and
-#                            conn/%C.a    -> the user's agent, if it is not.
+#   Match final exec …       every other name: ssh-unique-key-conn looks the
+#                            server's HOST KEY up while ssh verifies it, and
+#                            fills the identity slots conn/%C/1… and the agent
+#                            link conn/%C.a: the host's own key if the key is
+#                            in the store, otherwise exactly what plain ssh
+#                            would have used.
 #   Match all                ends that Match so nothing after it is
 #                            conditional on the helper.
+#   by-host/%n/%r/identity   (basic block only, no helper) the key of a
+#                            hand-made by-host/<name>/ directory.
 get_config_block() {
     local k
     echo "$BLOCK_START"
     echo "Include \"${KEYS_DIR}/config-top.d/*\""
     echo "Include \"${KEYS_DIR}/by-host/%h/pinned.conf\""
-    echo "IdentityFile \"${KEYS_DIR}/by-host/%h/%r/identity\""
-    if [ "$BLOCK_MODE" != "basic" ]; then
+    if [ "$BLOCK_MODE" == "basic" ]; then
+        # No helper: a hand-made by-host/<name>/ directory's key, by name.
+        echo "IdentityFile \"${KEYS_DIR}/by-host/%n/%r/identity\""
+    else
         if [ "$BLOCK_MODE" == "full-tag" ]; then
             # Criteria are tested left to right: for a pinned name the exec
             # is never run and nothing in this section applies.
@@ -86,10 +87,11 @@ get_config_block() {
         else
             echo "Match final exec \"'${CONN_HELPER}' reset %C\""
         fi
-        echo "    KnownHostsCommand \"${CONN_HELPER}\" known %I %K %t %H %n %C"
-        echo "    IdentityFile \"${KEYS_DIR}/conn/%C/%r/identity\""
-        for k in $CLASSIC_KEYS; do
-            echo "    IdentityFile \"${KEYS_DIR}/conn/%C.k/${k}\""
+        echo "    KnownHostsCommand \"${CONN_HELPER}\" known %I %K %t %H %n %C %r"
+        # Slots the helper fills from the top once it knows the host key
+        # (ssh-unique-key-conn explains why they are filled in order).
+        for k in $(seq 1 "$CONN_SLOTS"); do
+            echo "    IdentityFile \"${KEYS_DIR}/conn/%C/${k}\""
         done
         echo "    IdentityAgent \"${KEYS_DIR}/conn/%C.a\""
         echo "Match all"
@@ -183,16 +185,15 @@ warn_shared_identities() {
             warn "Your ssh config also lists these keys for every host:"
             echo "$extra" | sed 's/^/      /'
             warn "A provisioned host can be shown them if its own key is refused."
-            warn "To keep a key for ordinary hosts only, list it through the switch instead"
-            warn "(conn/%C.k is ~/.ssh, reachable only when the server is not a provisioned host):"
-            # The exact replacement line, for keys that live under ~/.ssh.
-            echo "$extra" | while IFS= read -r path; do
-                case "$path" in
-                    "~/.ssh/"*)       echo "      IdentityFile \"${KEYS_DIR}/conn/%C.k/${path#\~/.ssh/}\"" ;;
-                    "$HOME/.ssh/"*)   echo "      IdentityFile \"${KEYS_DIR}/conn/%C.k/${path#"$HOME"/.ssh/}\"" ;;
-                    *)                echo "      ($path is outside ~/.ssh and cannot go through the switch)" ;;
-                esac
-            done
+            if [ "$BLOCK_MODE" == "full-tag" ]; then
+                # Pinned names carry the tag, so lines under this Match skip
+                # them. Ordinary hosts still get the keys: the helper reads
+                # the same lines when it decides what plain ssh would use.
+                warn "To keep them for ordinary hosts only, move those IdentityFile lines under:"
+                echo "      Match !tagged ${PINNED_TAG}"
+            else
+                warn "OpenSSH 9.4 or newer can keep them away from provisioned hosts (Match !tagged)."
+            fi
         fi
         return 0
     done

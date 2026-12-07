@@ -28,7 +28,8 @@ trap cleanup EXIT
 
 rc=0
 CASE=""
-fail() { echo "  FAIL [$CASE] $*" >&2; rc=1; }
+exec 3>&2      # failures reported from inside check/refute (which silence stderr)
+fail() { echo "  FAIL [$CASE] $*" >&3; rc=1; }
 check() { local what="$1"; shift; "$@" >/dev/null 2>&1 || fail "$what"; }
 refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; fi; }
 
@@ -122,6 +123,13 @@ echo "[127.0.0.1]:$PORT_X $(awk '{print $1" "$2}' "$S/hostkey_X.pub")" > "$HOME/
 connect() { # connect NAME -> OUT, logged in?
     OUT=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=5 "$ME@$1" 'echo LOGGED-IN' 2>&1 </dev/null)
     sleep 0.3
+    # ssh reports every configured key file it tries that does not exist.
+    # The helper fills its slots in order, so a login that succeeds never
+    # reaches an empty one. (When every key is refused, ssh goes on into the
+    # empty slots and says so; that is accepted, see ARCHITECTURE.md §6.)
+    if grep -q '^LOGGED-IN' <<<"$OUT" && grep -q "no such identity" <<<"$OUT"; then
+        fail "ssh printed 'no such identity' connecting to $1: $(grep -m1 'no such identity' <<<"$OUT")"
+    fi
     printf '%s\n' "$OUT" | grep -q '^LOGGED-IN'
 }
 mark() { MARK=$(wc -l < "$S/sshd_$1.log" | tr -d ' '); }
@@ -159,6 +167,16 @@ run_suite() { # run_suite LABEL — the same expectations with and without an ag
 }
 
 run_suite "no agent"
+
+CASE="an ordinary host when the user names their own key: no default keys added"
+mkdir -p "$HOME/.ssh/keys"; ssh-keygen -q -t ed25519 -N "" -C own -f "$HOME/.ssh/keys/plain_only"
+printf 'Host plain.test\n    IdentityFile %s\n' "$HOME/.ssh/keys/plain_only" > "$S/own.cfg"   # absolute: ssh's ~ is the account home, not the sandbox
+cp "$HOME/.ssh/config" "$S/config.before-own"
+cat "$S/own.cfg" >> "$HOME/.ssh/config"
+mark X; refute "logs in (only the default key is authorized there)" connect plain.test
+check "the server was shown the user's own key" saw X "$(ssh-keygen -l -f "$HOME/.ssh/keys/plain_only.pub" | awk '{print $2}')"
+refute "the server was shown the default key, which plain ssh would not offer" saw X "$FP_CLASSIC"
+cp "$S/config.before-own" "$HOME/.ssh/config"
 
 CASE="provisioned host under a name that was never provisioned"
 refute "precondition: name not registered" [ -e "$K/by-host/alpha2.test" ]

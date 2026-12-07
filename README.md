@@ -137,9 +137,9 @@ IdentityFile by-host/%h/%r/identity # Fallback for hand-made, unpinned entries
 Match final !tagged ssh-unique-key-pinned exec "ssh-unique-key-conn reset %C"
     # (skipped entirely for a name that is already pinned above)
     KnownHostsCommand ssh-unique-key-conn known … %K …   # Look the host KEY up
-    IdentityFile conn/%C/%r/identity                     # …a host we know: its key
-    IdentityFile conn/%C.k/id_ed25519  (and the other default names)
-    IdentityAgent conn/%C.a                              # …any other host: plain ssh
+    IdentityFile conn/%C/1 … conn/%C/4                   # filled once the key is known:
+    IdentityAgent conn/%C.a                              #  a host we know → its own key;
+                                                         #  any other host → what plain ssh would use
 Match all
 Include config-bottom.d/*           # Global defaults
 ```
