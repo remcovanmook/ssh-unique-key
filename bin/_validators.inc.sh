@@ -23,29 +23,39 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     exit 1
 fi
 
-# _sshk_valid VALUE MAX_LEN ERE
+# Never change the locale inside the shell (no `local LC_ALL=C`): restoring it
+# on return makes bash call setlocale, which on macOS (Homebrew bash with
+# libintl) enters CoreFoundation, and CoreFoundation crashes in a process that
+# was forked without exec, as every ( … ) and $( … ) is. Instead the patterns
+# below name their characters one by one (a list matches the same bytes in
+# every locale, unlike a range such as a-z), and byte-level checks run in a
+# separate C-locale process.
+_SSHK_ALNUM='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+_SSHK_DIGIT='0123456789'
+
+# _sshk_valid VALUE MAX_LEN ERE — ERE must accept ASCII only, so that once it
+# matched, the length in characters is the length in bytes.
 _sshk_valid() {
-    local LC_ALL=C
     local value="$1" max="$2" re="$3"
     [ -n "$value" ] || return 1
+    [[ "$value" =~ $re ]] || return 1
     [ "${#value}" -le "$max" ] || return 1
     [ "${value:0:1}" != "-" ] || return 1
     [ "$value" != "." ] && [ "$value" != ".." ] || return 1
-    [[ "$value" =~ $re ]] || return 1
     return 0
 }
 
-is_valid_user()          { _sshk_valid "$1" 64  '^[a-zA-Z0-9._-]+$'; }
-is_valid_hostname()      { _sshk_valid "$1" 255 '^[a-zA-Z0-9.-]+$'; }
+is_valid_user()          { _sshk_valid "$1" 64  "^[${_SSHK_ALNUM}._-]+\$"; }
+is_valid_hostname()      { _sshk_valid "$1" 255 "^[${_SSHK_ALNUM}.-]+\$"; }
 is_valid_user_host() {
-    _sshk_valid "$1" 320 '^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$' &&
+    _sshk_valid "$1" 320 "^[${_SSHK_ALNUM}._-]+@[${_SSHK_ALNUM}.-]+\$" &&
         is_valid_user "${1%@*}" && is_valid_hostname "${1#*@}"
 }
-is_valid_uuid()          { _sshk_valid "$1" 64  '^[a-f0-9]{64}$'; }
-is_valid_template_name() { _sshk_valid "$1" 64  '^[a-zA-Z0-9_-]+$'; }
-is_valid_key_comment()   { _sshk_valid "$1" 128 '^[a-zA-Z0-9 ._@-]+$'; }
-is_valid_term_id()       { _sshk_valid "$1" 64  '^[a-zA-Z0-9_-]+$'; }
-is_valid_days()          { _sshk_valid "$1" 5   '^[0-9]+$'; }
+is_valid_uuid()          { _sshk_valid "$1" 64  "^[abcdef${_SSHK_DIGIT}]{64}\$"; }
+is_valid_template_name() { _sshk_valid "$1" 64  "^[${_SSHK_ALNUM}_-]+\$"; }
+is_valid_key_comment()   { _sshk_valid "$1" 128 "^[${_SSHK_ALNUM} ._@-]+\$"; }
+is_valid_term_id()       { _sshk_valid "$1" 64  "^[${_SSHK_ALNUM}_-]+\$"; }
+is_valid_days()          { _sshk_valid "$1" 5   "^[${_SSHK_DIGIT}]+\$"; }
 is_valid_key_type() {
     case "$1" in ed25519|ecdsa|rsa|ed25519_sk) return 0 ;; esac
     return 1
@@ -53,7 +63,7 @@ is_valid_key_type() {
 # An OpenID Connect issuer for opkssh: https, a host, an optional port and an
 # optional plain path. Nothing that a shell or opkssh could read as syntax.
 is_valid_issuer_url() {
-    _sshk_valid "$1" 255 '^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9._~/-]*)?$'
+    _sshk_valid "$1" 255 "^https://[${_SSHK_ALNUM}.-]+(:[${_SSHK_DIGIT}]{1,5})?(/[${_SSHK_ALNUM}._~/-]*)?\$"
 }
 
 # notice_text: one line shown before connecting (ssh-new --comment). Any
@@ -62,16 +72,18 @@ is_valid_issuer_url() {
 # U+202A–U+202E and U+2066–U+2069, which can make a line display differently
 # from what it contains. Unlike identifiers, a leading "-" is fine: the text
 # is only ever written to a file.
+_SSHK_NOTICE_BAD=$'[\x01-\x09\x0b-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\xaa-\xae]|\xe2\x81[\xa6-\xa9]'
 is_valid_notice_text() {
-    local LC_ALL=C v="$1"
-    [ -n "$v" ] && [ "${#v}" -le 300 ] || return 1
-    case "$v" in *[[:cntrl:]]*) return 1 ;; esac
-    case "$v" in
-        *$'\xc2'[$'\x80'-$'\x9f']*) return 1 ;;                       # C1 controls
-        *$'\xe2\x80'[$'\xaa'-$'\xae']*|*$'\xe2\x81'[$'\xa6'-$'\xa9']*) return 1 ;;   # bidi
-    esac
+    local v="$1" n
+    [ -n "$v" ] || return 1
+    case "$v" in *$'\n'*) return 1 ;; esac          # grep reads lines: check newlines here
+    n=$(printf '%s' "$v" | wc -c) || return 1
+    [ "$((n))" -le 300 ] || return 1
     printf '%s' "$v" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || return 1
-    return 0
+    # The rest are byte patterns: matched by grep in the C locale. 1 = no
+    # match; 0 (a match) and 2 (an error) both refuse.
+    printf '%s' "$v" | LC_ALL=C grep -qE -- "$_SSHK_NOTICE_BAD"
+    [ "$?" -eq 1 ]
 }
 
 _sshk_validate() {
