@@ -1,53 +1,78 @@
 # ssh-unique-key
 
-Automatically manages unique SSH keypairs per host so you can't be tracked by your public key.
+**Stop leaving the same SSH public key on every server you touch.**
 
-**Important disclaimer**
-This package is in early stages of development, mistakes can and will happen that might interrupt your workflow or weaken your security stance. While it makes every effort to be as transparent and light touch as possible, it still makes changes to one of the most security-sensitive parts of your home directory - your SSH config. Always keep an eye out on what's going on with your SSH sessions.
+`ssh-unique-key` gives every host its own SSH keypair, automatically. Templates cover groups of hosts, a local web UI (`ssh-ui`) shows everything in one place, and each key can be moved to a stronger algorithm (up to the post-quantum hybrid) one host at a time. It all runs on plain OpenSSH: it never wraps, aliases or replaces the `ssh` command.
 
-## The Problem
+- **One key per host:** every server gets its own keypair by default. The public key on one server exists nowhere else, so it can't be used to link that server to your other servers, client environments or Git forges. A leaked key opens one host, not all of them.
+- **Templates for roles and groups:** when hosts should share a key, make a template for them: a FIDO2/YubiKey hardware key for work hosts, a single key for a project fleet you deploy with Ansible or Terraform, or an OpenPubKey (`opkssh`) OIDC identity. Rotate it across the group with one command.
+- **Plain OpenSSH:** works with `ssh`, `scp`, `rsync`, `git` and Ansible through standard `Include` and `Match` blocks in `~/.ssh/config`. Hosts you haven't provisioned behave exactly as before.
+- **Local web UI (`ssh-ui`):** see every host, login and key algorithm at a glance; connect, rotate or delete keys; and open live sessions in an embedded terminal.
+- **No dependencies to install:** a Bash backend (`bin/`), a server written in standard-library Python (`lib/ssh_ui/`) and a plain-JavaScript UI (`lib/ui/`). No `pip`, no `npm`, no cloud account, no database, no background daemon.
 
-Most people use a single SSH keypair across all their servers. That public key becomes a global identifier — it sits in `authorized_keys` on every host you access. Anyone who compromises one server (or has legitimate access to it) can take your public key and:
+> **Important disclaimer**
+> This package is in early stages of development. Mistakes can and will happen that might interrupt your workflow or weaken your security. It tries to be as transparent and light-touch as possible, but it still changes one of the most security-sensitive parts of your home directory: your SSH config. Always keep an eye on what your SSH sessions are doing.
 
-- Search other compromised hosts' `authorized_keys` for the same key
-- Scan the internet (Shodan, Censys) for SSH servers that accept it
-- Correlate your access across unrelated systems
+## Why ssh-unique-key?
 
-Your SSH public key is effectively a tracking token.
+### 1. One key per host, so your public key can't track you
 
-## How ssh-unique-key Solves This
+The usual SSH workflow makes one keypair and copies the same public key into `authorized_keys` on every server, jump host and Git forge you use. That public key becomes a permanent identifier. Anyone who can see it on one machine (or on GitHub, or on a breached server) can:
 
-- **One key per host.** Every server gets its own unique keypair, generated automatically. Your public key on Server A exists nowhere else — it can't be used to find Server B.
-- **Zero friction.** `ssh-new user@host` handles everything: scanning, key generation, deployment, and config. You keep using `ssh` normally.
-- **Host identity by key.** As a side benefit, hosts are identified by their cryptographic public key rather than hostname. Rename a server or change its IP — the tool tracks it correctly.
-- **Template support.** Use standard keys, hardware tokens (FIDO2/YubiKey), or OpenPubKey (opkssh with OIDC providers) across hosts.
-- **Web UI.** Browser-based management with an integrated terminal for interactive operations (hardware key enrollment, opkssh login flows).
+- search other servers' `authorized_keys` for the same key;
+- scan the internet (Shodan, Censys) for SSH servers that accept it;
+- link your access across systems that have nothing to do with each other.
 
-## Installation
+And if that one key leaks, every server that trusts it is exposed.
 
-```bash
-./install.sh
-```
+`ssh-unique-key` makes one key per host the easy path. It identifies each server by the hash of its host key, not by its name. It pins those host keys (`pinned.conf`), so a server presenting any other key is refused. And each provisioned host sees only its own key: never your `ssh-agent`, and never your other keys.
 
-This installs commands to `~/bin` and stores key data in `~/.ssh/unique_keys`. If `~/bin` is not on your `PATH`, the installer prints the line to add to your shell's startup file (it never edits that file itself), then runs `ssh-doctor` and lists the next steps.
+### 2. Templates for roles, projects and automation
 
-Options:
+One key per host is the default, but some hosts do belong together. `ssh-template` makes a deliberate shared profile for a group:
 
-- `./install.sh uninstall` — remove the commands and the `~/.ssh/config` block (a backup of the config is kept); your keys stay in `~/.ssh/unique_keys`
+- **Work and high-security hosts:** a FIDO2/YubiKey hardware-key template (`generate-sk`), so logging in needs a physical touch.
+- **Project and automation fleets:** a standard template (`generate-keys`) used only for one project's hosts, for keys you deploy through Ansible, Terraform or cloud-init. The project stays apart from the rest of your servers, and rotating its key everywhere is one command (`ssh-template-rotate`).
+- **OIDC, short-lived access:** an OpenPubKey (`opkssh`) template (`generate-opk`) backed by Google, GitLab or Microsoft identities.
 
-The installer performs **no network fetches**: all web-UI assets (xterm.js) are vendored in the repo under `lib/ui/vendor/` with SHA-384 hashes recorded in `SHA384SUMS` and verified by `scripts/check vendor`.
+### 3. Move to stronger keys, one host at a time
 
-The web UI runs on the system Python 3 (≥ 3.10), standard library only — no virtual environment, no `pip install`, ever.
+With one key for everything, every server is stuck with the newest algorithm your oldest server accepts. Because each host has its own key here, each one can move up on its own. `ssh-user-rotate` uses the strongest key type each server accepts, ranked strongest first:
+
+1. the post-quantum hybrid `ssh-mldsa44-ed25519`, where both your OpenSSH and the server support it
+2. Ed25519
+3. ECDSA
+4. RSA (3072 bits or more ranks above smaller RSA)
+
+`ssh-user-rotate --all --upgrade --dry-run` shows which logins can move up. Old devices that need deprecated algorithms get them only in their own host config (`ssh-new --legacy`).
+
+### 4. See everything without reading `~/.ssh/config`
+
+Unique keys per host rarely survive hand-editing a 300-line `~/.ssh/config`. Here you never edit it by hand: the installer adds one fixed block, and the store does the rest. `ssh-list` and the `ssh-ui` dashboard show every host, its names, and the type and age of each login key. Post-quantum keys are marked, and weak ones are flagged. Per-host options go through `ssh-conf`.
 
 ## Quick Start
 
-### Provision a new host
+```bash
+git clone https://github.com/remcovanmook/ssh-unique-key
+cd ssh-unique-key
+./install.sh
+```
+
+The installer adds the commands to `~/bin` and keeps key data in `~/.ssh/unique_keys`. It makes **no network calls**. It has `ssh` parse the new `~/.ssh/config` block before writing it, keeps a timestamped backup of the old config, and then runs `ssh-doctor`. If `~/bin` isn't on your `PATH`, it prints the line to add to your shell's startup file (it never edits that file itself). `./install.sh uninstall` removes the commands and the config block and keeps a backup of the config. Your keys stay in `~/.ssh/unique_keys`.
+
+Provision your first host:
 
 ```bash
 ssh-new user@example.com
 ```
 
-Scans the host, creates a unique identity, generates a keypair, pushes the public key, and logs you in.
+This scans the host, pins its host keys, generates a keypair for this login, copies the public key to the server and logs you in. From then on, just use `ssh user@example.com` as usual.
+
+Or start the web UI:
+
+```bash
+ssh-ui
+```
 
 ### Use a hardware key (YubiKey)
 
@@ -61,7 +86,7 @@ ssh-new --template work-yubikey user@server.com
 
 ```bash
 ssh-template create my-opk
-ssh-template generate-opk my-opk   # Supports 'google', 'gitlab', 'microsoft' shortcuts
+ssh-template generate-opk my-opk   # 'google', 'gitlab' and 'microsoft' are shortcuts
 ssh-new --template my-opk user@server.com
 ```
 
@@ -71,7 +96,18 @@ ssh-new --template my-opk user@server.com
 ssh-new --legacy user@old-cisco-router
 ```
 
-Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specific host, keeping your global SSH config secure.
+This enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) for that one host only. Your global SSH config stays secure.
+
+### Example: move your logins to the strongest key each host takes
+
+```bash
+ssh-backup                                  # 1. take an encrypted snapshot first
+ssh-user-rotate --all --upgrade --dry-run   # 2. see which logins would get a stronger key
+ssh-user-rotate --all --upgrade             # 3. rotate them (asks before it starts)
+ssh-list --upgradable                       # 4. what is still below the top of the ladder
+```
+
+Each new key has to log in before the old one is removed from the server.
 
 ## Commands
 
@@ -95,19 +131,13 @@ All commands take `-h` for help, `-v` for verbose output and `-V` for the versio
 
 ## Web UI
 
-Start the web UI:
-
-```bash
-ssh-ui
-```
-
-Starts a local web server on a random port (localhost only). A URL with a one-time authentication token is printed on startup. The token is exchanged for an HTTP-only cookie on first visit, then stripped from the URL.
+`ssh-ui` starts a local web server on a random port, bound to `127.0.0.1` only. A URL with a one-time authentication token is printed on startup. The token is exchanged for an HTTP-only cookie on first visit, then stripped from the URL.
 
 Features:
 
 - **Dashboard** — overview of all host identities, their users, and keys. Connect, rotate, or delete directly from the browser.
 - **Templates** — create and manage key templates. Hardware key enrollment and opkssh login run in an embedded terminal.
-- **History** — searchable log of all operations.
+- **History** — the operations log, newest first.
 
 The embedded terminal is vendored xterm.js over the browser-native `WebSocket`, speaking to a hand-rolled RFC 6455 server in the stdlib Python backend — no socket.io, no web framework. It handles the interactive workflows (YubiKey touch prompts, OIDC browser login for opkssh) that would otherwise require the CLI.
 
@@ -197,10 +227,10 @@ The `--legacy` flag injects deprecated algorithms only into the specific host's 
 
 Design and threat model live in [ARCHITECTURE.md](ARCHITECTURE.md); the phased refactor plan in [REFACTOR.md](REFACTOR.md).
 
-- `scripts/check` — run all local validation (or a stage: `syntax`, `lint`, `vendor`, `tests`, `secrets`). CI runs exactly this script.
+- `scripts/check` — run all local validation (or a stage: `syntax`, `lint`, `vendor`, `tests`, `fixtures`, `secrets`). CI runs exactly this script.
 - `scripts/install-hooks` — opt-in pre-push hook that runs `scripts/check`.
 - `scripts/vendor-update` — the only sanctioned way to bump vendored JS: fetches pinned versions, cross-checks two CDNs byte-for-byte, rewrites `lib/ui/vendor/SHA384SUMS`. See `lib/ui/vendor/PROVENANCE`.
 
 ## License
 
-See [LICENSE](LICENSE) for details.
+Apache 2.0 — see [LICENSE](LICENSE).
