@@ -213,6 +213,33 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
+## Connect-time lookup by host key (2026-12-07)
+
+> **Status: BUILT, on branch `fix/pin-legacy-host-keys`; not yet merged.**
+> Restores what the `%K` block was meant to do, by the one route ssh
+> supports: `bin/ssh-unique-key-conn`, run as `KnownHostsCommand`, recognises
+> a provisioned host by its host key under any name, selects that host's own
+> identity, and registers the new name. Every other host keeps classical ssh
+> behaviour (default keys, agent, `known_hosts`), and a provisioned host is
+> never shown any key but its own. Design, cases and limits:
+> [ARCHITECTURE.md §6](ARCHITECTURE.md#6-ssh-config-integration).
+>
+> With it: the `by-key/` index is named by `sha256("<type> <base64>")`
+> (closes W8) and rebuilt by `install.sh`; `pinned.conf` gains
+> `IdentityAgent none` + `IdentitiesOnly yes`; `install.sh uninstall` removes
+> the config block; `ssh-new` no longer nests a link when re-run for a known
+> name. Names that are already pinned skip the helper altogether (`Tag` in
+> `pinned.conf`, `Match !tagged` in the block; OpenSSH 9.4+, with a fallback
+> that runs it for every connection). Tests: `tests/bash/test_conn_helper.sh` (decisions and hostile
+> input, no network) and `tests/bash/test_conn_lookup.sh` (real ssh against
+> throwaway sshd servers; skips where sshd cannot be started).
+>
+> The same branch carries two fixes to the block below, found when it was
+> first run on a real store: host-key files without a host column are pinned,
+> and hand-made `by-host/<name>/` directories keep their identity.
+
+---
+
 ## Config block without `%K` (landed 2026-12-07)
 
 > **Status: COMPLETE (branch `fix/config-block-pinning`).** Closes W11. The

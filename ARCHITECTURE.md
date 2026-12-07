@@ -33,7 +33,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 
 | ID | Adversary | Capability | What we defend against |
 | --- | --------- | ---------- | ---------------------- |
-| A | Remote-server admin / partial server compromise | Read `authorized_keys` on one host they control | Cannot correlate the captured public key to any other host — per-host uniqueness makes the key worthless beyond that one server |
+| A | Remote-server admin / partial server compromise | Read `authorized_keys` on one host they control, and observe every key ssh offers when the user connects | Cannot correlate the captured public key to any other host — per-host uniqueness makes the key worthless beyond that one server. A provisioned host is offered its own key and nothing else: no agent, no `~/.ssh/id_*` (§6) |
 | B | Mass scanner (Shodan, Censys, internet-wide SSH probes) | Snapshot of public-facing SSH server keys and accepted auth | Cannot search by public key to find other servers belonging to the same user |
 | C | On-path MITM during an existing host's reconnection | Substitute host keys | `ssh-new` and every later plain `ssh host` (through the host's generated `pinned.conf`, §6) pin to the stored host keys; mismatch aborts the operation. Every connection `ssh-new`/`ssh-user-rotate` makes themselves (`ssh-copy-id`, key verification, the post-provision `ssh`) is pinned to the stored scan via `UserKnownHostsFile` + `StrictHostKeyChecking=yes` — never `accept-new`, which would both accept an unscanned key and write it into the default `known_hosts` |
 | D | Local non-malicious footgun | User shares screenshot, runs a backup tool, `find` over `$HOME` | Keys are siloed under `~/.ssh/unique_keys/` (not the conventional `id_rsa`); 0700/0600 perms throughout |
@@ -111,8 +111,13 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 │           ├── identity.next[.pub]     0600  transient; a rotation in flight (see §7)
 │           ├── .rotate.lock/           0700  transient; holds the rotating process's pid
 │           └── identity-cert.pub       0644  OPK certificate symlink (OPK templates only)
-├── by-key/                             0700  index by base64 host key (maintained, currently unread; W11)
-│   └── <base64>/ → ../host-uuid/<sha256>     symlink; key includes "/" → nested dirs
+├── by-key/                             0700  index by host key, read at connect time (§6)
+│   └── <sha256("<type> <base64>")> → host-uuid/<sha256>   symlink, one per stored key
+├── conn/                               0700  transient per-connection links (§6); safe to delete
+│   ├── <%C>     → host-uuid/<sha256>         this connection reached a provisioned host
+│   ├── <%C>.k   → ~/.ssh                     …or did not: classical keys reachable
+│   ├── <%C>.a   → agent socket               …and the user's agent
+│   └── <%C>.e   → $SSH_AUTH_SOCK             agent noted before connecting
 ├── by-host/                            0700  index by hostname (fallback)
 │   └── <hostname> → ../host-uuid/<sha256>    symlink
 ├── templates/                          0700  parent of all key templates
@@ -140,7 +145,7 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 
 - **W6: legacy `history.log` had no `|` escaping.** Resolved by moving to JSONL at schema v2.
 - **W7: no schema version marker** in v1. Resolved by adding `SCHEMA` at v2; `ssh-doctor` validates.
-- **W8: `<base64>` in `by-key/` may contain `/`.** Handled by nesting directories under `by-key/`, but produces a surprising tree on inspection. Not broken; documented here.
+- **W8: `<base64>` in `by-key/` may contain `/`.** *(Resolved.)* It was worse than surprising: a key whose base64 ends in `/`, or contains `//`, has no usable path, and RSA keys exceeded the 255-character limit for one component and were skipped. Entries are now named `sha256("<type> <base64>")`: 64 hex characters for every key. `install.sh` rebuilds the index.
 
 ---
 
@@ -179,19 +184,33 @@ Templates exist so that one logical credential (a YubiKey, an opkssh certificate
 # --- SSH-UNIQUE-KEY START ---
 Include "~/.ssh/unique_keys/config-top.d/*"
 Include "~/.ssh/unique_keys/by-host/%h/pinned.conf"
+IdentityFile "~/.ssh/unique_keys/by-host/%h/%r/identity"
+Match final !tagged ssh-unique-key-pinned exec "'~/.ssh/unique_keys/bin/ssh-unique-key-conn' reset %C"
+    KnownHostsCommand "~/.ssh/unique_keys/bin/ssh-unique-key-conn" known %I %K %t %H %n %C
+    IdentityFile "~/.ssh/unique_keys/conn/%C/%r/identity"
+    IdentityFile "~/.ssh/unique_keys/conn/%C.k/id_rsa"        (… one per default key name)
+    IdentityAgent "~/.ssh/unique_keys/conn/%C.a"
+Match all
 Include "~/.ssh/unique_keys/config-bottom.d/*"
 # --- SSH-UNIQUE-KEY END ---
 ```
 
 (Written with the absolute home path, and quoted so a home directory containing spaces works.)
 
+The block has two halves. The `by-host/%h` lines act on the **name** and are decided when ssh parses its config. The `Match final exec` section acts on the **host key** and is decided while ssh verifies the server; it is described under "Connect-time lookup by host key" below. On an ssh without `KnownHostsCommand` (OpenSSH < 8.5) the installer writes the block without that section and says so.
+
+The `IdentityFile` line is a fallback for a `by-host/<name>/` directory that has no `pinned.conf` — in practice one created by hand, with no stored host keys. Its key is still offered and host verification is plain ssh's; such an entry is outside the schema and is **not pinned**. For a provisioned host the line names the same file `pinned.conf` already listed.
+
 `by-host/<name>` is a symlink to the host's `host-uuid/<sha256>/` directory, so the middle line resolves to that host's generated `pinned.conf`:
 
 ```text
+Tag ssh-unique-key-pinned
 UserKnownHostsFile "<host dir>/known_hosts.pin"
 GlobalKnownHostsFile /dev/null
 StrictHostKeyChecking yes
 UpdateHostKeys no
+IdentityAgent none
+IdentitiesOnly yes
 IdentityFile "<host dir>/%r/identity"
 Include "<host dir>/config"
 ```
@@ -207,6 +226,74 @@ Both generated files are written by `write_host_pin` (in `_ssh-unique-key.inc.sh
 1. `known_hosts.pin` contains only keys from `known_host_keys`, which only `ssh-new` writes, after a successful scan-vs-stored diff. An empty or unparseable `known_host_keys` never replaces an existing pin.
 2. The pin settings precede `Include config`. ssh keeps the *first* value it sees for a setting, so nothing in the user-editable per-host `config` (or `config-bottom.d`) can loosen them. `config-top.d` is read earlier and can — that is its documented purpose.
 3. `IdentityFile` names the host directory directly, so it does not depend on `%h` still being the name the user typed after a `HostName` override.
+4. `IdentityAgent none` and `IdentitiesOnly yes` keep ssh from offering a provisioned host anything an agent holds.
+
+### Connect-time lookup by host key
+
+The host key is the identity of a host (§5), but ssh exposes it to configuration in exactly one place: `KnownHostsCommand`, which receives `%K` while the server is being verified. `bin/ssh-unique-key-conn` is that command. It is what makes a provisioned host recognisable under a name that was never provisioned, and what lets every other host behave like plain ssh.
+
+Per connection, keyed by `%C` (ssh's hash of local host, remote host, port, user and jump host):
+
+```text
+1. Config parse, final pass:  ssh-unique-key-conn reset %C
+      removes conn/%C, conn/%C.k, conn/%C.a left by an earlier connection;
+      if SSH_AUTH_SOCK is a live socket, notes it as conn/%C.e
+2. ssh connects and receives the server's host key
+3. Verification:              ssh-unique-key-conn known HOSTNAME %K %t %H %n %C
+      h = sha256("<type> <base64>")           (same derivation as the UUID)
+      by-key/h exists, inside host-uuid/  →  PROVISIONED HOST
+          name registered to a different host?  → say nothing, link nothing
+          else  conn/%C → that host's directory
+                register the name in by-host/ if it was not (history: link-name)
+                print "<%H> <type> <key>"    (vouch for the key under this name)
+      otherwise                            →  NOT OURS
+          name registered in by-host/?       → link nothing
+          else  conn/%C.k → ~/.ssh
+                conn/%C.a → the user's agent socket, if there is one
+                print nothing                (ssh falls back to known_hosts)
+4. Authentication: ssh opens the IdentityFile paths and the IdentityAgent
+   socket now — after step 3 — so they resolve through the links just made
+```
+
+Step 4's ordering is the mechanism: ssh fixes the *paths* when it parses the config, but reads private keys and connects to the agent only when it authenticates. A path that does not exist at that moment is skipped silently.
+
+**Shortcut for pairs already known.** A name that is registered in `by-host/` needs none of this: its `pinned.conf` already fixes the pin, the identity and the agent at parse time. That file therefore sets `Tag ssh-unique-key-pinned`, and the block's section is `Match final !tagged ssh-unique-key-pinned exec …`. ssh tests Match criteria left to right, so for a pinned name the helper is never started and none of the section's lines apply. Measured on the development machine, parsing the config for a pinned name costs the same as with no block at all (7.9 ms against 7.5 ms); for a name that is not pinned the helper adds about 30 ms across its three runs. Since a new name for a provisioned host is registered on first contact, each host/name pair pays that once.
+
+`Tag` and `Match tagged` need OpenSSH 9.4. `install.sh` and `write_host_pin` each ask the installed ssh whether it accepts them; without them the section runs for every connection, with the same results. ssh allows one tag per connection, so a provisioned host cannot also carry a tag from the user's own config.
+
+**Result, by case** (each verified end to end against real sshd servers, reading what each server was shown from its own log — `tests/bash/test_conn_lookup.sh`):
+
+| Server | Name | Outcome | Keys the server is shown |
+| --- | --- | --- | --- |
+| provisioned | registered to it | login | its own |
+| provisioned | never provisioned | login; name registered for next time | its own |
+| provisioned, own key refused | registered to it | no login | its own only |
+| provisioned | registered to a different host | refused at verification | none |
+| not in the store, in `known_hosts` | — | login, classical key or agent | classical |
+| not in the store, unknown | — | refused / prompt, as plain ssh | none |
+
+**Classical fallback.** Configuring any `IdentityFile` turns off ssh's built-in default key list, so the block lists the default names itself — through `conn/%C.k`, which only exists for a server that is not in the store. A provisioned host is therefore never shown `~/.ssh/id_*`, not even when its own key is refused. A key the user lists directly in their own config (`IdentityFile ~/.ssh/work`) is outside this and *is* listed for every host; `install.sh` points such lines out and shows the switched spelling, `IdentityFile "…/conn/%C.k/work"`.
+
+**Agent.** Agent keys are offered before file keys, so an agent that is reachable is a leak to a provisioned host no matter what else is configured. The block's `IdentityAgent` therefore points at `conn/%C.a`, which exists only for a server that is not in the store. Which socket it links to is the user's own choice, discovered per host: the `IdentityAgent` their config sets for that name (asked of ssh itself, `ssh -G`, on the config with our block removed — only when the config has an `IdentityAgent` or `Include` line at all), else the `SSH_AUTH_SOCK` noted in step 1, else none. Step 1 has to note it because ssh replaces `SSH_AUTH_SOCK` in its own environment once it applies an `IdentityAgent` line.
+
+**What the helper must never get wrong.** Its stdout is read by ssh as trusted `known_hosts` lines, so:
+
+- every argument is validated against a fixed character class before it reaches a path or stdout (a `%H` containing a space or newline could otherwise inject a second line);
+- an index entry is honoured only if it resolves to a directory inside `host-uuid/`;
+- a name registered to one host is never satisfied by another stored host's key — the name-based pin and the key-based lookup cannot be played against each other;
+- every failure is silent and exits 0, which leaves ssh exactly where it would be without the helper: verifying against the pin or `known_hosts`.
+
+**Trust statement.** A stored host key is accepted under any name that is not registered to a different host. Holding a provisioned host's private host key therefore lets someone answer as that host under a new name — which is what being that host means. It does not let them answer for a name registered to another host, and it never exposes any key but that host's own.
+
+**Limits.**
+
+- Per-host *options* (`Port`, `ProxyJump`, legacy algorithms) are read when the config is parsed, before the key is known; under a never-provisioned name they do not apply to the first connection. They do from the second, once the name is registered.
+- A registered name takes on the host's whole `config`, including a `Port` set for another route to it.
+- Two simultaneous connections with the same name, port and user share one `%C` and can race on the links.
+- Certificates next to a classical key (`id_x-cert.pub`) are loaded when the config is parsed, so certificate authentication with a classical key does not work through `conn/%C.k`. Such keys can be listed directly, at the cost described above.
+- `ForwardAgent yes` to a provisioned host has no agent to forward; name the socket explicitly (`ssh-conf <host> ForwardAgent <path>`).
+- `Match final` makes ssh parse its configuration twice, so any `Match exec` in the user's own config runs twice per connection.
+- For a name that is not pinned, the helper runs three times per connection (reset, and two calls from ssh during verification), four with agent discovery. Pinned names start no process (see the shortcut above).
 
 ### Token semantics
 
@@ -217,9 +304,11 @@ Both generated files are written by `write_host_pin` (in `_ssh-unique-key.inc.sh
 
 The original design keyed the lookup on `%K`, the base64 host key, through `Include by-key/%K/trusted.conf`, with `trusted.conf` turning host-key checking *off* on the argument that reaching the path proved the key. Current OpenSSH does not accept `%K` there: ssh_config(5) defines it only for `KnownHostsCommand`. Tested on 10.6p2 (portable, macOS), Apple's 10.3p1 and Ubuntu 26.04's 10.2p1, with the same result on all three: in `Include` it is a fatal parse error (`unknown key %K`) that makes every `ssh` invocation fail, and in `IdentityFile` the same error is raised at connect time. On those clients a fresh install broke ssh outright.
 
-Older clients behaved differently, which is how the design came about. Up to OpenSSH 9.6 `Include` paths got no token expansion at all (it first appears in the 9.9 source), so the `Include by-key/%K/…` line was read as a literal path that never matched and was silently skipped, leaving the `by-host/%h` lines to do the work without any error. Whether `IdentityFile by-key/%K/…` was ever honoured on those versions has not been verified on a real pre-9.9 client; the 8.2 source treats an unknown token there as fatal. `install.sh` now asks the ssh on `PATH` to parse the block (`ssh -G`) before touching `~/.ssh/config`, replaces an old block in place (keeping a timestamped backup), and deletes any leftover `trusted.conf`.
+Older clients behaved differently, which is how the design came about. Up to OpenSSH 9.6 `Include` paths got no token expansion at all (it first appears in the 9.9 source), so the `Include by-key/%K/…` line was read as a literal path that never matched and was silently skipped, leaving the `by-host/%h` lines to do the work without any error. The `IdentityFile by-key/%K/…` line, however, was fatal at connect time on those versions too: tested with real OpenSSH 8.9p1 (Ubuntu 22.04) and 9.6p1 (Ubuntu 24.04) clients against a local sshd, every connection through the January 2026 block ended in `unknown key %K`, including for a host that was also present under `by-host/`. On no client tested (8.9, 9.6, 10.2, 10.3, 10.6) did ssh select a key through `by-key/%K`. Installs that worked were running the `%h`-only block written by the November 2025 installer, whose `%K` support check always reported "unsupported".
 
-`ssh-new` still maintains the `by-key/` index (and `ssh-del` cleans it up), but nothing reads it. Whether to keep it as an index or remove it is an open decision (§10).
+What *is* keyed on the host key, and always was, is provisioning: `ssh-new` scans the host, derives its UUID from the key, and links every name to the same host directory. That is what keeps one host with several names from colliding. The one place ssh itself exposes the host key to configuration is `KnownHostsCommand` (`%K`), and the connect-time lookup is now built on that (see "Connect-time lookup by host key" above). `install.sh` now asks the ssh on `PATH` to parse the block (`ssh -G`) before touching `~/.ssh/config`, replaces an old block in place (keeping a timestamped backup), and deletes any leftover `trusted.conf`.
+
+The idea behind `%K` — find the host by its key, whatever it is called — is kept, by the supported route: see "Connect-time lookup by host key" above. The `by-key/` index it relied on is now read by `ssh-unique-key-conn`, and its entries are named by a hash of the key instead of the raw base64 (§4).
 
 ### Precedence
 
@@ -262,7 +351,8 @@ Older clients behaved differently, which is how the design came about. Up to Ope
     to exactly the keys the UUID was derived from — a MITM appearing
     between the scan and the copy aborts here)
 13. Symlink by-host/<host> → host-uuid/UUID
-14. For each key in SCAN_SORTED: symlink by-key/<base64> → host-uuid/UUID
+14. index_host_keys: for each stored key, symlink
+    by-key/<sha256("<type> <base64>")> → host-uuid/UUID
 15. exec ssh user@host with the same UserKnownHostsFile pin   (unless --no-connect)
 ```
 
@@ -412,6 +502,7 @@ Every place untrusted data enters the system. Post-refactor, every entry goes th
 | 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints |
 | 9 | Inbound URL `?token=...` | `hmac.compare_digest` | |
 | 10 | `ssh-keyscan` output | `awk` + `sort` | Untrusted from a network MITM perspective; pinned on second use |
+| 13 | Arguments ssh passes to `ssh-unique-key-conn` (`%K`, `%t`, `%H`, `%n`, `%C`) — the first three come from the remote server or the command line | fixed character class and length per argument, in the helper | Its stdout is trusted by ssh as `known_hosts` lines; anything invalid yields no output and no file (§6) |
 | 12 | `ssh -v` output during rotation (`server-sig-algs`, "Server accepts key") | pattern-matched against fixed strings and our own fingerprint | Fail-closed: an unparseable line aborts the rotation with the old key intact; never interpolated |
 | 11 | `opkssh` stdout/stderr | not parsed; only side-effect on `identity-cert.pub` is checked via `check_cert_validity` | |
 
@@ -446,8 +537,9 @@ Python `logger` to stderr is kept for WebSocket lifecycle / PTY-spawn debug outp
 ## 10. Open questions / decisions deferred
 
 - **UUID derivation under partial scans.** Three options on the table; see W1. Decision in `REFACTOR.md` Phase 3.
-- **The `by-key/` index.** Nothing reads it now that the config block cannot use `%K` (W11). Keep it as an index for tooling (e.g. "which host owns this key?") or stop maintaining it and drop it from the schema.
-- **`IdentitiesOnly`.** Without it ssh may also offer agent and default keys to a provisioned host, which shows that server public keys meant for other hosts. Adding `IdentitiesOnly yes` to `pinned.conf` would close that, but needs checking against the hardware-key and OpenPubKey template flows first.
+- **Hardware-key and OpenPubKey templates under the connect-time lookup.** `pinned.conf` now sets `IdentityAgent none` and `IdentitiesOnly yes`, and identities reached through `conn/%C` are read at authentication time. Neither template type has been exercised against that; certificates in particular are loaded at parse time (see the limits in §6).
+- **Racing connections on one `%C`.** Acceptable as is, or worth a per-connection lock.
+- **Pre-10 clients.** The block is verified against the installed ssh before it is written, but the end-to-end behaviour has only been run on OpenSSH 10.x.
 - **Where does `opkssh login` actually deposit the certificate?** The current OPK flow asks the user for the path because we don't know. Pinning this (or wrapping opkssh) would remove a sharp edge.
 - **Should the web UI support remote (non-localhost) operation?** No, by current decision. Going remote would require TLS, real auth, CSRF tokens. Out of scope.
 

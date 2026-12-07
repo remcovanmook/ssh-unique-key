@@ -59,7 +59,7 @@ cp "$CFG" "$SANDBOX/$N/original"
 install
 check "installer exit 0" [ "$STATUS" -eq 0 ]
 check "ssh parses the resulting config" ssh -F "$CFG" -G probe.invalid
-refute "config mentions %K" grep -q '%K' "$CFG"
+refute "config uses %K in Include or IdentityFile" grep -qE '^[[:space:]]*(Include|IdentityFile).*%K' "$CFG"
 check "block is at the top" [ "$(head -1 "$CFG")" = "# --- SSH-UNIQUE-KEY START ---" ]
 check "pre-existing config kept" [ "$(setting keepme user)" = "someone" ]
 check "backup equals the original" cmp -s "$SANDBOX/$N/original" "$(ls "$CFG".sshuk-backup-* | head -1)"
@@ -84,7 +84,7 @@ refute "precondition: ssh rejects the old block" ssh -F "$CFG" -G probe.invalid
 install
 check "installer exit 0" [ "$STATUS" -eq 0 ]
 check "ssh parses the resulting config" ssh -F "$CFG" -G probe.invalid
-refute "config mentions %K" grep -q '%K' "$CFG"
+refute "config uses %K in Include or IdentityFile" grep -qE '^[[:space:]]*(Include|IdentityFile).*%K' "$CFG"
 check "exactly one block" [ "$(count 'SSH-UNIQUE-KEY START' "$CFG")" -eq 1 ]
 check "text before the old block kept" grep -qx '# my notes' "$CFG"
 check "text after the old block kept" [ "$(setting keepme user)" = "someone" ]
@@ -142,6 +142,147 @@ cp "$UUID_PATH/known_hosts.pin" "$SANDBOX/$N/good.pin"
 echo "garbage" > "$UUID_PATH/known_host_keys"
 install
 check "good pin kept" cmp -s "$UUID_PATH/known_hosts.pin" "$SANDBOX/$N/good.pin"
+
+new_case "a hand-made by-host directory without stored host keys keeps its identity"
+install
+mkdir -p "$STORE/by-host/router.test/admin"
+ssh-keygen -q -t ed25519 -N "" -f "$STORE/by-host/router.test/admin/identity"
+install
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+check "its key is still offered" grep -qF -- "$STORE/by-host/%h/%r/identity" <<<"$(setting admin@router.test identityfile)"
+check "it is not pinned (no stored keys to pin to)" [ "$(setting admin@router.test stricthostkeychecking)" = "ask" ]
+
+new_case "replacing the block does not grow the file"
+{ OLD_BLOCK; printf '\nHost keepme\n    User someone\n'; } > "$CFG"
+install
+check "exactly one blank line after the block" [ "$(awk '/SSH-UNIQUE-KEY END/ {p=1; next} p && $0 == "" {n++; next} p {exit} END {print n+0}' "$CFG")" -eq 1 ]
+check "text after the block kept" [ "$(setting keepme user)" = "someone" ]
+
+new_case "provisioned hosts are kept away from the agent and indexed by key hash"
+mkdir -p "$STORE/by-key/AAAAoldbase64/nested"          # an entry from the base64-named index
+install
+add_host alpha.test
+install
+check "no agent for a provisioned host" [ "$(setting root@alpha.test identityagent)" = "none" ]
+check "only configured identities are offered" grep -qxE 'yes|true' <<<"$(setting root@alpha.test identitiesonly)"
+HASH=$(printf '%s' "$(awk '{print $1" "$2}' "$SANDBOX/$N/hostkey.pub")" | shasum -a 256 | awk '{print $1}')
+check "host key indexed under its sha256" [ "$(cd "$STORE/by-key/$HASH" && pwd -P)" = "$(cd "$UUID_PATH" && pwd -P)" ]
+check "index names are one 64-hex component" [ "$(ls "$STORE/by-key" | grep -cvE '^[0-9a-f]{64}$')" -eq 0 ]
+refute "old base64-named index entry left behind" [ -e "$STORE/by-key/AAAAoldbase64" ]
+refute "helper linked onto PATH" [ -e "$HOME/bin/ssh-unique-key-conn" ]
+refute "include file linked onto PATH" [ -e "$HOME/bin/_ssh-unique-key.inc.sh" ]
+check "user commands linked onto PATH" [ -L "$HOME/bin/ssh-new" ]
+check "an ordinary host can still reach an agent path" grep -qF "$STORE/conn/" <<<"$(setting other.test identityagent)"
+
+new_case "a pinned name skips the connect-time helper entirely"
+install
+add_host alpha.test
+install
+rm -rf "$STORE/conn"
+check "pinned.conf tags the host" grep -qx "Tag ssh-unique-key-pinned" "$UUID_PATH/pinned.conf"
+check "block tests the tag before running the helper" grep -q '^Match final !tagged ssh-unique-key-pinned exec ' "$CFG"
+setting root@alpha.test port >/dev/null
+refute "helper ran for the pinned name" [ -d "$STORE/conn" ]
+check "no host-key command for the pinned name" [ -z "$(setting root@alpha.test knownhostscommand | grep ssh-unique-key-conn)" ]
+refute "per-connection identity paths listed for the pinned name" grep -qF "$STORE/conn/" <<<"$(setting root@alpha.test identityfile)"
+check "still pinned" [ "$(setting root@alpha.test userknownhostsfile)" = "$UUID_PATH/known_hosts.pin" ]
+setting other.test port >/dev/null
+check "helper runs for a name that is not pinned" [ -d "$STORE/conn" ]
+check "host-key command set for a name that is not pinned" grep -q ssh-unique-key-conn <<<"$(setting other.test knownhostscommand)"
+
+new_case "an ssh without Tag support still gets the lookup, for every connection"
+printf 'Host keepme\n    User someone\n' > "$CFG"
+mkdir -p "$SANDBOX/$N/oldbin"
+REAL_SSH=$(command -v ssh)
+cat > "$SANDBOX/$N/oldbin/ssh" <<EOF
+#!/bin/sh
+# Stand-in for an OpenSSH older than 9.4: no Tag, no Match tagged.
+prev=""
+for a in "\$@"; do
+    case "\$a" in Tag=*) echo "command-line: line 0: Bad configuration option: tag" >&2; exit 255 ;; esac
+    if [ "\$prev" = "-F" ] && grep -qiE '^Tag |tagged' "\$a" 2>/dev/null; then
+        echo "\$a: Bad configuration option: tag" >&2
+        exit 255
+    fi
+    prev="\$a"
+done
+exec "$REAL_SSH" "\$@"
+EOF
+chmod +x "$SANDBOX/$N/oldbin/ssh"
+mkdir -p "$STORE"; add_host alpha.test
+PATH="$SANDBOX/$N/oldbin:$PATH" "$REPO_ROOT/install.sh" >"$SANDBOX/$N/out" 2>&1; STATUS=$?
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+check "lookup installed" grep -q '^Match final exec ' "$CFG"
+refute "block uses tagged" grep -q tagged "$CFG"
+refute "pinned.conf uses Tag" grep -q '^Tag ' "$UUID_PATH/pinned.conf"
+check "that ssh parses the result for a pinned host" env PATH="$SANDBOX/$N/oldbin:$PATH" ssh -F "$CFG" -G root@alpha.test
+
+new_case "an ssh without KnownHostsCommand gets the name-only block"
+printf 'Host keepme\n    User someone\n' > "$CFG"
+mkdir -p "$SANDBOX/$N/oldbin"
+REAL_SSH=$(command -v ssh)
+cat > "$SANDBOX/$N/oldbin/ssh" <<EOF
+#!/bin/sh
+# Stand-in for an OpenSSH older than 8.5: rejects KnownHostsCommand.
+prev=""
+for a in "\$@"; do
+    if [ "\$prev" = "-F" ] && grep -q KnownHostsCommand "\$a" 2>/dev/null; then
+        echo "\$a: line 5: Bad configuration option: knownhostscommand" >&2
+        exit 255
+    fi
+    prev="\$a"
+done
+exec "$REAL_SSH" "\$@"
+EOF
+chmod +x "$SANDBOX/$N/oldbin/ssh"
+PATH="$SANDBOX/$N/oldbin:$PATH" "$REPO_ROOT/install.sh" >"$SANDBOX/$N/out" 2>&1; STATUS=$?
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+check "says what is missing" grep -q "found by name only" "$SANDBOX/$N/out"
+refute "block uses KnownHostsCommand" grep -q KnownHostsCommand "$CFG"
+check "name-based pinning is still installed" grep -qF 'by-host/%h/pinned.conf' "$CFG"
+check "ssh parses the resulting config" ssh -F "$CFG" -G probe.invalid
+
+new_case "uninstall removes the block and keeps the keys"
+printf 'Host keepme\n    User someone\n' > "$CFG"
+install
+add_host alpha.test
+"$REPO_ROOT/install.sh" uninstall >"$SANDBOX/$N/out" 2>&1; STATUS=$?
+check "uninstall exit 0" [ "$STATUS" -eq 0 ]
+refute "block left in config" grep -q 'SSH-UNIQUE-KEY' "$CFG"
+check "the rest of the config kept" [ "$(setting keepme user)" = "someone" ]
+check "ssh parses the config without complaint" [ -z "$(ssh -F "$CFG" -G probe.invalid 2>&1 >/dev/null </dev/null | grep -v 'Pseudo-terminal')" ]
+check "keys kept" [ -f "$UUID_PATH/root/identity" ]
+refute "commands left on PATH" [ -e "$HOME/bin/ssh-new" ]
+
+new_case "keys the user lists for every host are pointed out"
+install
+add_host alpha.test
+printf '\nIdentityFile ~/.ssh/id_shared\n' >> "$CFG"
+install
+check "installer names the shared key" grep -q "id_shared" "$SANDBOX/$N/out"
+check "and gives the exact line that keeps it for ordinary hosts only" grep -qF "IdentityFile \"$STORE/conn/%C.k/id_shared\"" "$SANDBOX/$N/out"
+
+new_case "a per-host key path is not flagged as shared"
+install
+add_host alpha.test
+printf '\nHost *\n    IdentityFile ~/.ssh/keys/%%r@%%h\n' >> "$CFG"
+install
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+refute "installer warns about the per-host path" grep -q "also lists these keys" "$SANDBOX/$N/out"
+check "the line is left in the config" grep -qF 'IdentityFile ~/.ssh/keys/%r@%h' "$CFG"
+
+new_case "a host-key file without a host column (early versions) is still pinned"
+install
+add_host alpha.test
+awk '{print $2" "$3}' "$UUID_PATH/known_host_keys" > "$SANDBOX/$N/two-col"
+cp "$SANDBOX/$N/two-col" "$UUID_PATH/known_host_keys"
+install
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+refute "installer warned about this host" grep -q "Could not write pin files" "$SANDBOX/$N/out"
+check "pin holds the stored host key" [ "$(cat "$UUID_PATH/known_hosts.pin")" = "* $(cat "$SANDBOX/$N/two-col")" ]
+check "host verifies against its pin" [ "$(setting root@alpha.test userknownhostsfile)" = "$UUID_PATH/known_hosts.pin" ]
+check "identity comes from this host's directory" grep -qF -- "$UUID_PATH/%r/identity" <<<"$(setting root@alpha.test identityfile)"
+refute "trusted.conf left behind" [ -e "$UUID_PATH/trusted.conf" ]
 
 export HOME="$REAL_HOME"
 exit "$rc"

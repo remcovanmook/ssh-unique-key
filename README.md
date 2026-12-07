@@ -33,7 +33,7 @@ This installs commands to `~/bin` (ensure it's in your `$PATH`) and stores key d
 
 Options:
 
-- `./install.sh uninstall` — remove all symlinks and installed files
+- `./install.sh uninstall` — remove the commands and the `~/.ssh/config` block (a backup of the config is kept); your keys stay in `~/.ssh/unique_keys`
 
 The installer performs **no network fetches**: all web-UI assets (xterm.js) are vendored in the repo under `lib/ui/vendor/` with SHA-384 hashes recorded in `SHA384SUMS` and verified by `scripts/check vendor`.
 
@@ -117,8 +117,9 @@ All data lives under `~/.ssh/unique_keys`:
     config                    # Host-specific SSH config
     known_host_keys           # Stored host public keys
     <user>/                   # Per-user keypairs
-  by-key/<base64-key> ->      # Index by host public key
+  by-key/<key-hash>   ->      # Index by host public key (looked up at connect time)
   by-host/<hostname>  ->      # Symlinks by hostname (what ~/.ssh/config follows)
+  conn/                       # Short-lived per-connection links; safe to delete
   templates/<name>/           # Key templates
   config-top.d/               # User config overrides (loaded first)
   config-bottom.d/            # Global defaults (loaded last)
@@ -129,15 +130,29 @@ Your `~/.ssh/config` gets these includes:
 
 ```text
 Include config-top.d/*              # Your overrides
-Include by-host/%h/pinned.conf      # This host's key pin, identity and options
+Include by-host/%h/pinned.conf      # A name we know: key pin, own identity, no agent
+IdentityFile by-host/%h/%r/identity # Fallback for hand-made, unpinned entries
+Match final !tagged ssh-unique-key-pinned exec "ssh-unique-key-conn reset %C"
+    # (skipped entirely for a name that is already pinned above)
+    KnownHostsCommand ssh-unique-key-conn known … %K …   # Look the host KEY up
+    IdentityFile conn/%C/%r/identity                     # …a host we know: its key
+    IdentityFile conn/%C.k/id_ed25519  (and the other default names)
+    IdentityAgent conn/%C.a                              # …any other host: plain ssh
+Match all
 Include config-bottom.d/*           # Global defaults
 ```
 
 ### How a host is looked up and verified
 
-`by-host/<name>` points at the host's directory. Its generated `pinned.conf` tells SSH to verify the server against exactly the host keys stored when you ran `ssh-new` — not your general `known_hosts` — with strict checking on, and to use that host's unique key. A server presenting any other key is refused. Hosts you have not provisioned are untouched and behave as plain SSH.
+**By name.** `by-host/<name>` points at the host's directory. Its generated `pinned.conf` tells SSH to verify the server against exactly the host keys stored when you ran `ssh-new` — not your general `known_hosts` — with strict checking on, to use that host's unique key, and to leave your agent out of it. A server presenting any other key is refused.
 
-The installer asks your `ssh` to parse this block before writing it, keeps a timestamped backup of `~/.ssh/config`, and upgrades the block from older versions in place. Re-run `./install.sh` after updating.
+**By host key.** A host is the same host whatever you call it. While SSH verifies a server, a small helper looks its host key up in the store. If the key belongs to a host you provisioned, SSH accepts it, logs in with that host's own key, and remembers the new name — no need to run `ssh-new` again for an alias, another address or a renamed machine.
+
+**Everything else is plain SSH.** For a server that is not in the store, your ordinary keys in `~/.ssh` and your ssh-agent work as they always did, and `known_hosts` decides whether you trust it. A provisioned host is never shown those keys: it sees its own key and nothing else, even if that key is refused.
+
+If you list a key for every host in your own config (`IdentityFile ~/.ssh/work`), SSH will offer it to provisioned hosts too. The installer points such lines out and shows how to keep the key for ordinary hosts only.
+
+The installer asks your `ssh` to parse this block before writing it, keeps a timestamped backup of `~/.ssh/config`, and upgrades the block from older versions in place. Re-run `./install.sh` after updating. On an SSH older than 8.5 the host-key lookup is left out and hosts are found by name only.
 
 ## Security Model
 
