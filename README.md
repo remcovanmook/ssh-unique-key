@@ -84,8 +84,8 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. |
 | `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. |
 | `ssh-template-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
-| `ssh-backup` | Create an encrypted archive of the key store. |
-| `ssh-restore` | Restore keys from a backup archive. |
+| `ssh-backup` | Archive the key store, encrypted with GnuPG (passphrase, or `--recipient` for a GnuPG key). Plaintext only with an explicit `--no-encrypt`. The file is private (0600) and never overwrites an existing one. |
+| `ssh-restore` | Restore a backup, also onto another machine or user. The archive is checked before anything is replaced, and the current store is kept as `unique_keys.pre-restore-<time>`. |
 | `ssh-history` | View the operations log. |
 | `ssh-list` | List your hosts, their names, and your key on each: type, age, and anything that needs attention (weak key, not pinned, unfinished rotation). `ssh-list <host>` shows one host in detail; `--weak` and `--json` are available. |
 | `ssh-doctor` | Check that the installation is healthy — your ssh client, the `~/.ssh/config` block, and the key store — and say how to fix anything it finds. Changes nothing. |
