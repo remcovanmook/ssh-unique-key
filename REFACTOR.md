@@ -213,6 +213,25 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
+## Host-key change: `ssh-rotate` (2026-12-07)
+
+> **Status: BUILT, on branch `feat/ssh-rotate`; not yet merged.** With every
+> provisioned host strictly pinned, a reinstalled server was refused with no
+> way forward but editing the store by hand. `ssh-rotate <host>` scans the
+> host where ssh would reach it, shows removed/added/unchanged keys with
+> fingerprints, and replaces the stored keys only on explicit acceptance
+> (typing the host name, or `--expect` with a fingerprint verified out of
+> band; no `--yes`). Identities are kept; the host directory moves to the
+> UUID of its new key and every name, the pin files and the key index move
+> with it, under a journal so an interrupted run is finished by the next.
+> A key already indexed to another host is refused. `ssh-new`'s mismatch
+> error now names the command. Design: [ARCHITECTURE.md §7](ARCHITECTURE.md#7-control-flow-per-operation).
+> Tests: `tests/bash/test_ssh_rotate.sh` (keyscan test double) and a
+> re-keyed real sshd in `tests/bash/test_conn_lookup.sh`. Closes the
+> `ssh-rotate` half of W9.
+
+---
+
 ## Connect-time lookup by host key (2026-12-07)
 
 > **Status: BUILT, on branch `fix/pin-legacy-host-keys`; not yet merged.**
@@ -272,8 +291,8 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > convention). `tests/bash/test_rotate.sh` runs the engine against an ssh test
 > double; `tests/manual/rotation.md` is the real-host checklist.
 >
-> Still Phase 5: `ssh-rotate` (re-pinning a host whose *host* keys changed) and
-> `ssh-template-rotate`.
+> `ssh-rotate` (re-pinning a host whose *host* keys changed) has since been
+> rebuilt too (see "Host-key change" below). Still Phase 5: `ssh-template-rotate`.
 
 ---
 
@@ -283,7 +302,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ### Tasks (Phase 5)
 
-1. **Rebuild [`ssh-rotate`](bin/ssh-rotate)** from scratch against the current `_ssh-unique-key.inc.sh`. Use the symlink-updating logic from [`ssh-new`](bin/ssh-new) as the template. bats tests for: simple rotation, rotation when `by-key` symlinks include slashes, rotation refusing when keys haven't changed. (W9 closed.)
+1. ~~**Rebuild [`ssh-rotate`](bin/ssh-rotate)**~~ *Done ahead of the phase (see "Host-key change" above).*
 2. **Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)** using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
 3. **Audit every script for `set -e` correctness.** Pipelines, `read` inside `while`, `grep | true`. Verify each script's intended behaviour on partial failures.
 4. **Replace `sed -i.bak` patterns with structured config helpers.** `config-set <file> <key> <value>` that reads → parses → writes atomically. Defeats the regex-escape minefield in [`ssh-conf`](bin/ssh-conf).

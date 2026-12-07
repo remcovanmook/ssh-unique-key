@@ -1,13 +1,317 @@
 #!/bin/bash
-# Stub. The original ssh-rotate called helper functions that were never
-# defined anywhere and was unrunnable as shipped (ARCHITECTURE.md W9 lists
-# them). Rather than ship broken code, it is disabled until it is rebuilt
-# from scratch in REFACTOR.md Phase 5.
+# ssh-rotate — accept NEW host keys for a provisioned host (after the server
+# was reinstalled or re-keyed), keeping every identity on it.
 #
-# This command is reserved for re-pinning a host whose own host keys changed.
-# To rotate your identity keys (one, per host, or all), use ssh-user-rotate.
-set -e
-echo "ssh-rotate is not available: the shipped implementation was broken and" >&2
-echo "has been removed. It will be rebuilt in refactor Phase 5 (see REFACTOR.md)." >&2
-echo "To rotate identity keys, use: ssh-user-rotate <user@host> | --host <host> | --all" >&2
-exit 1
+# Every connection to a provisioned host is strictly pinned to the keys
+# stored when it was provisioned, so a re-keyed server is refused until its
+# new keys are accepted here. This is the one command that replaces stored
+# host keys, and it treats that as the security decision it is:
+#
+#   * it scans the server where ssh would reach it (HostName and Port from
+#     `ssh -G`), and shows every removed, added and unchanged key with its
+#     fingerprint before changing anything;
+#   * acceptance is explicit: typing the host name at a terminal, or
+#     --expect with a fingerprint verified out of band. There is no --yes;
+#   * if the new key already belongs to ANOTHER stored host, it refuses;
+#   * identities (the per-user keys) are kept. The host's directory moves to
+#     the UUID derived from its new key (§5), and every name, the pin files
+#     and the host-key index move with it;
+#   * the change is journalled (rehost.journal) and every completion step is
+#     idempotent, so an interrupted run is finished by the next one.
+#
+# Written for /bin/bash 3.2 (macOS). No `set -e`: every step is checked.
+set -u
+umask 077
+SCRIPT_DIR=$(dirname "$0")
+# shellcheck source=./_ssh-unique-key.inc.sh
+source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+# shellcheck source=./_validators.inc.sh
+source "${SCRIPT_DIR}/_validators.inc.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: ssh-rotate [options] <host>
+
+Accept new host keys for a provisioned host, e.g. after the server was
+reinstalled. Scans the host, shows the old and new key fingerprints, and asks
+you to confirm by typing the host name. Your keys for each user on the host
+are kept, and every name that points at the host moves with it.
+
+Only accept keys you expected to change. Compare the new fingerprint with the
+server itself first (its console, your provider's dashboard, or its
+administrator): a changed key you did not expect can mean someone is
+intercepting the connection.
+
+Options:
+  --expect <SHA256:...>  Accept without prompting if the server presents this
+                         fingerprint (verified out of band). Repeatable.
+  --dry-run              Show the change; accept nothing
+  -V, --verbose          Enable verbose output
+  -h, --help             Show this help message
+  -v, --version          Show version information
+EOF
+    exit "${1:-0}"
+}
+
+DRY_RUN=0
+EXPECT=()
+POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        -v|--version) show_version ;;
+        -V|--verbose) VERBOSE=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --expect)
+            [ "$#" -ge 2 ] || usage 1
+            case "$2" in
+                SHA256:*) ;;
+                *) err "--expect takes a fingerprint as ssh-keygen -l prints it (SHA256:...)." ;;
+            esac
+            [[ "$2" =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || err "Not a SHA256 key fingerprint: $2"
+            EXPECT+=("$2"); shift 2 ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+[ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+NAME=$(validate_hostname "${POSITIONAL[0]}") || exit 1
+
+[ -d "$UUID_DIR" ] || err "No provisioned hosts ($UUID_DIR does not exist)."
+JOURNAL="$BASE_DIR/rehost.journal"
+LOCK="$BASE_DIR/.rehost.lock"
+
+# --- One host-key change at a time ----------------------------------------
+LOCK_HELD=0
+release_lock() { [ "$LOCK_HELD" -eq 1 ] && rm -rf "$LOCK"; }
+trap release_lock EXIT
+acquire_lock() {
+    local pid
+    if mkdir "$LOCK" 2>/dev/null; then echo "$$" > "$LOCK/pid"; LOCK_HELD=1; return 0; fi
+    pid=$(cat "$LOCK/pid" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 1; fi
+    rm -rf "$LOCK"                                   # stale: its process is gone
+    mkdir "$LOCK" 2>/dev/null || return 1
+    echo "$$" > "$LOCK/pid"; LOCK_HELD=1; return 0
+}
+acquire_lock || err "Another ssh-rotate is running."
+
+# --- Completing a change (idempotent) --------------------------------------
+# complete_rehost OLD_UUID NEW_UUID
+#
+# Safe to run any number of times, from any point of a previous attempt:
+# every step checks what is already done. The journal is removed last.
+complete_rehost() {
+    local old="$1" new="$2" old_dir="$UUID_DIR/$1" new_dir="$UUID_DIR/$2" l t
+    if [ "$old" != "$new" ] && [ -d "$old_dir" ]; then
+        [ -e "$new_dir" ] && return 1
+        mv "$old_dir" "$new_dir" || return 1
+    fi
+    [ -d "$new_dir" ] || return 1
+    if [ -f "$new_dir/known_host_keys.next" ]; then
+        mv -f "$new_dir/known_host_keys.next" "$new_dir/known_host_keys" || return 1
+        chmod 644 "$new_dir/known_host_keys"
+    fi
+    write_host_pin "$new_dir" || return 1
+    # Every name for this host follows it.
+    for l in "$HOST_DIR"/*; do
+        [ -L "$l" ] || continue
+        t=$(basename "$(readlink "$l")")
+        if [ "$t" = "$old" ] || [ "$t" = "$new" ]; then
+            ln -sfn "$new_dir" "$l" || return 1
+        fi
+    done
+    # The index is rebuilt for this host: entries for keys it no longer has
+    # are removed, entries for its new keys are added.
+    for l in "$KEY_DIR"/*; do
+        [ -L "$l" ] || continue
+        t=$(basename "$(readlink "$l")")
+        if [ "$t" = "$old" ] || [ "$t" = "$new" ]; then rm -f "$l" || return 1; fi
+    done
+    index_host_keys "$new_dir" || return 1
+    # Per-connection links into the old location (transient; see §6).
+    for l in "$BASE_DIR/conn"/*; do
+        [ -L "$l" ] || continue
+        [ "$(basename "$(readlink "$l")")" = "$old" ] && rm -f "$l"
+    done
+    rm -f "$JOURNAL"
+    return 0
+}
+
+if [ -f "$JOURNAL" ]; then
+    read -r J_OLD J_NEW < "$JOURNAL"
+    if ! is_valid_uuid "${J_OLD:-}" || ! is_valid_uuid "${J_NEW:-}"; then
+        err "$JOURNAL is damaged; inspect it by hand."
+    fi
+    info "Finishing an interrupted host-key change (${J_OLD:0:8} -> ${J_NEW:0:8})..."
+    complete_rehost "$J_OLD" "$J_NEW" || err "Could not finish it; $JOURNAL is kept. Inspect $UUID_DIR by hand."
+    log_event "rehost-resume" "$NAME" "UUID ${J_OLD:0:8} -> ${J_NEW:0:8}"
+fi
+
+# --- Which host is this name? ---------------------------------------------
+LINK="$HOST_DIR/$NAME"
+if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
+    err "$NAME is a hand-made entry with no stored host keys; there is nothing to rotate."
+fi
+[ -L "$LINK" ] || err "$NAME is not a provisioned host. Provision it with: ssh-new <user>@$NAME"
+OLD=$(basename "$(readlink "$LINK")")
+is_valid_uuid "$OLD" || err "$LINK does not point at a host directory."
+OLD_DIR="$UUID_DIR/$OLD"
+[ -d "$OLD_DIR" ] || err "$LINK points at a missing host directory ($OLD_DIR)."
+[ -s "$OLD_DIR/known_host_keys" ] || err "No stored host keys for $NAME."
+if [ -n "$(find "$OLD_DIR" -mindepth 2 -maxdepth 2 \( -name identity.next -o -name .rotate.lock \) 2>/dev/null)" ]; then
+    err "An identity-key rotation on $NAME is unfinished or running; finish it first (ssh-user-rotate)."
+fi
+
+NAMES=""
+for l in "$HOST_DIR"/*; do
+    [ -L "$l" ] || continue
+    [ "$(basename "$(readlink "$l")")" = "$OLD" ] && NAMES="$NAMES $(basename "$l")"
+done
+
+# --- Scan where ssh would connect -------------------------------------------
+# ssh reads ~/.ssh/config from the account's home directory, not from $HOME.
+# The store (and the config block install.sh wrote) follow $HOME, so when the
+# two differ, ask ssh about the config that belongs to this store.
+SSH_CFG=()
+ACCT=$(id -un)
+if is_valid_user "$ACCT"; then
+    eval "ACCT_HOME=~$ACCT"      # safe: the name passed is_valid_user
+    if [ -f "$HOME/.ssh/config" ] &&
+        [ "$(cd "$HOME" 2>/dev/null && pwd -P)" != "$(cd "$ACCT_HOME" 2>/dev/null && pwd -P)" ]; then
+        SSH_CFG=(-F "$HOME/.ssh/config")
+    fi
+fi
+G=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -G -- "$NAME" 2>/dev/null </dev/null) ||
+    err "ssh cannot parse its configuration for $NAME."
+HN=$(printf '%s\n' "$G" | awk '$1 == "hostname" {print $2; exit}')
+PORT=$(printf '%s\n' "$G" | awk '$1 == "port" {print $2; exit}')
+PROXY=$(printf '%s\n' "$G" | awk '($1 == "proxyjump" || $1 == "proxycommand") && $2 != "none" {print $1; exit}')
+if [ -n "$PROXY" ]; then
+    err "$NAME is reached through a $PROXY; scanning through it is not supported yet. Nothing changed."
+fi
+is_valid_hostname "$HN" || err "Cannot scan $NAME: its address ($HN) is not supported yet."
+case "$PORT" in ''|*[!0-9]*) err "Cannot scan $NAME: bad port ($PORT)." ;; esac
+[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || err "Cannot scan $NAME: bad port ($PORT)."
+
+info "Scanning $NAME ($HN, port $PORT)..."
+SCAN=$(ssh-keyscan -T 10 -p "$PORT" -- "$HN" 2>/dev/null |
+    awk '$1 !~ /^#/ && NF >= 3 && $3 ~ /^AAAA/ {print $2" "$3}' | sort -u)
+[ -n "$SCAN" ] || err "Scan failed: $HN did not answer on port $PORT. Nothing changed."
+STORED=$(stored_host_keys "$OLD_DIR/known_host_keys" | sort -u)
+
+if [ "$SCAN" = "$STORED" ]; then
+    info "The host keys of $NAME have not changed. Nothing to do."
+    exit 0
+fi
+
+# A key the store already knows for ANOTHER host must not be moved over to
+# this one: the index says who owns each stored key.
+while read -r t k; do
+    [ -n "${t:-}" ] || continue
+    owner_link="$KEY_DIR/$(get_key_hash "$t $k")"
+    [ -L "$owner_link" ] || continue
+    owner=$(basename "$(readlink "$owner_link")")
+    if [ "$owner" != "$OLD" ]; then
+        owner_names=""
+        for l in "$HOST_DIR"/*; do
+            [ -L "$l" ] && [ "$(basename "$(readlink "$l")")" = "$owner" ] && owner_names="$owner_names $(basename "$l")"
+        done
+        err "The server presents a key that belongs to another provisioned host (${owner_names:- UUID ${owner:0:8}}). Refusing; nothing changed."
+    fi
+done <<< "$SCAN"
+
+NEW=$(get_host_uuid_from_scan_data "$(printf '%s\n' "$SCAN" | sed 's/^/x /')") || exit 1
+if [ "$NEW" != "$OLD" ] && [ -e "$UUID_DIR/$NEW" ]; then
+    err "The new key already belongs to another provisioned host (UUID ${NEW:0:8}). Refusing; nothing changed."
+fi
+
+# --- Show the change ----------------------------------------------------------
+TMPK=$(mktemp) || err "Cannot create a temporary file."
+trap 'rm -f "$TMPK"; release_lock' EXIT
+fp_of() { # "<type> <base64>" -> "SHA256:... (TYPE)"
+    printf '%s\n' "$1" > "$TMPK"
+    ssh-keygen -l -f "$TMPK" 2>/dev/null | awk '{print $2" "$NF}'
+}
+REMOVED=$(comm -23 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
+ADDED=$(comm -13 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
+KEPT=$(comm -12 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
+SCAN_FPS=""; ADDED_FPS=""; SUMMARY_REMOVED=""; SUMMARY_ADDED=""
+
+{
+    echo ""
+    echo "Host key change for $NAME"
+    echo "  names:   $NAMES"
+    echo "  address: $HN port $PORT"
+    echo ""
+} >&2
+while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    f=$(fp_of "$k"); printf '  removed    %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    SUMMARY_REMOVED="$SUMMARY_REMOVED ${f%% *}"
+done <<< "$REMOVED"
+while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    f=$(fp_of "$k"); printf '  added      %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    ADDED_FPS="$ADDED_FPS ${f%% *} "; SCAN_FPS="$SCAN_FPS ${f%% *} "
+    SUMMARY_ADDED="$SUMMARY_ADDED ${f%% *}"
+done <<< "$ADDED"
+while IFS= read -r k; do
+    [ -n "$k" ] || continue
+    f=$(fp_of "$k"); printf '  unchanged  %-12s %s\n' "${f#* }" "${f%% *}" >&2
+    SCAN_FPS="$SCAN_FPS ${f%% *} "
+done <<< "$KEPT"
+cat >&2 <<EOF
+
+This is expected after the server was reinstalled or its keys were
+regenerated. If you did not expect it, someone may be intercepting the
+connection: do not accept, and check the new fingerprint with the server's
+console, your provider, or its administrator.
+
+EOF
+
+if [ "$DRY_RUN" -eq 1 ]; then
+    info "Dry run: nothing changed."
+    exit 0
+fi
+
+# --- Acceptance -------------------------------------------------------------
+if [ "${#EXPECT[@]}" -gt 0 ]; then
+    matched_added=0
+    for e in "${EXPECT[@]}"; do
+        case "$SCAN_FPS" in
+            *" $e "*) ;;
+            *) err "The server did not present the expected key $e. Nothing changed." ;;
+        esac
+        case "$ADDED_FPS" in *" $e "*) matched_added=1 ;; esac
+    done
+    if [ -n "$ADDED" ] && [ "$matched_added" -eq 0 ]; then
+        err "--expect matched only keys that did not change; it must name one of the added keys. Nothing changed."
+    fi
+    info "Expected fingerprint presented by the server."
+else
+    if [ ! -t 0 ]; then
+        err "Not accepted: run ssh-rotate at a terminal, or pass --expect <fingerprint> verified out of band. Nothing changed."
+    fi
+    printf 'Type the host name (%s) to accept the new keys: ' "$NAME" >&2
+    ANSWER=""
+    read -r ANSWER
+    if [ "$ANSWER" != "$NAME" ]; then
+        info "Not accepted. Nothing changed."
+        exit 1
+    fi
+fi
+
+# --- Apply --------------------------------------------------------------------
+printf '%s\n' "$SCAN" | awk -v n="$NAME" '{print n" "$0}' > "$OLD_DIR/known_host_keys.next" ||
+    err "Could not write the new host keys. Nothing changed."
+printf '%s %s\n' "$OLD" "$NEW" > "$JOURNAL.tmp" && mv -f "$JOURNAL.tmp" "$JOURNAL" ||
+    { rm -f "$OLD_DIR/known_host_keys.next"; err "Could not write $JOURNAL. Nothing changed."; }
+if ! complete_rehost "$OLD" "$NEW"; then
+    err "The change is incomplete; $JOURNAL is kept. Run ssh-rotate $NAME again to finish it."
+fi
+log_event "rehost" "$NAME" "UUID ${OLD:0:8} -> ${NEW:0:8}; removed:${SUMMARY_REMOVED:- none}; added:${SUMMARY_ADDED:- none}"
+info "New host keys accepted for:$NAMES"
+info "Your keys for each user on the host were kept."
+exit 0

@@ -81,7 +81,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-del` | Remove keys for a user. Cleans up the host identity if no users remain. |
 | `ssh-conf` | Edit host-specific SSH options (Port, Forwarding, etc.). |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
-| `ssh-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
+| `ssh-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. |
 | `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. |
 | `ssh-template-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
 | `ssh-backup` | Create an encrypted archive of the key store. |
@@ -167,6 +167,16 @@ A compromised key on Server A gives the attacker access to Server A only. The ke
 ### MITM Protection
 
 `ssh-new` stores the server's full public key set on first contact. Every later `ssh` to that host is verified against exactly those keys, and `ssh-new` re-scans and diffs them on subsequent runs (adding users, updating aliases). If they've changed, the connection is refused.
+
+When a server's keys change for a legitimate reason (reinstalled, keys regenerated), check the new fingerprint with the server itself — its console, your provider's dashboard, or its administrator — and accept it:
+
+```bash
+ssh-rotate --dry-run myserver            # show old and new fingerprints
+ssh-rotate myserver                      # confirm by typing the host name
+ssh-rotate --expect SHA256:… myserver    # or: accept only this verified key
+```
+
+Your keys for each user on the host are kept, and every name that points at the host moves with it.
 
 ### Legacy Device Isolation
 

@@ -56,7 +56,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W3: Triple command-construction.** The same operations are assembled three times: bash CLI argv, Python `subprocess.run` argv, shell-script strings in `launch_terminal_script`. Three opportunities for inconsistent escaping.
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
-- **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. Rebuilt in Phase 5.
+- **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. *`ssh-rotate` resolved: rebuilt as the host-key change command (§7).* `ssh-template-rotate` is still a stub, rebuilt in Phase 5.
 - **W11: the `%K` config block never worked and broke ssh on install.** *(Resolved; see §6 "Why not `%K`".)* Day-to-day connections were silently verified against the ordinary `~/.ssh/known_hosts` instead of the stored keys, for anyone who had hand-removed the fatal lines.
 - **W10: `ssh-user-rotate` could lock the user out.** *(Resolved by the rotation rebuild; see §7.)* The original kept the new key in a temp file deleted on exit, removed the old key from the host before the local swap, and "verified" the new key with a login that the old key (offered through the user's own config) could satisfy. It also relied on `ssh-copy-id`, which skips installation when an offered key already logs in.
 
@@ -131,6 +131,8 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 │       └── .issuer                     0600  IdP URL for OPK templates (optional)
 ├── config-top.d/                       0700  user-supplied overrides, loaded first
 ├── config-bottom.d/                    0700  defaults, loaded last
+├── rehost.journal                      0600  transient; "<old UUID> <new UUID>" while ssh-rotate moves a host (§7)
+├── .rehost.lock/                       0700  transient; holds the running ssh-rotate's pid
 └── history.jsonl                       0600  one JSON object per line (schema v2)
 ```
 
@@ -223,7 +225,7 @@ Both generated files are written by `write_host_pin` (in `_ssh-unique-key.inc.sh
 
 **Invariants:**
 
-1. `known_hosts.pin` contains only keys from `known_host_keys`, which only `ssh-new` writes, after a successful scan-vs-stored diff. An empty or unparseable `known_host_keys` never replaces an existing pin.
+1. `known_hosts.pin` contains only keys from `known_host_keys`, which only two commands write: `ssh-new`, after a successful scan-vs-stored diff, and `ssh-rotate`, after the user explicitly accepted the changed keys (§7). An empty or unparseable `known_host_keys` never replaces an existing pin.
 2. The pin settings precede `Include config`. ssh keeps the *first* value it sees for a setting, so nothing in the user-editable per-host `config` (or `config-bottom.d`) can loosen them. `config-top.d` is read earlier and can — that is its documented purpose.
 3. `IdentityFile` names the host directory directly, so it does not depend on `%h` still being the name the user typed after a `HostName` override.
 4. `IdentityAgent none` and `IdentitiesOnly yes` keep ssh from offering a provisioned host anything an agent holds.
@@ -411,6 +413,43 @@ Rotates identity keys to the strongest type the host accepts. Bulk modes are a s
 
 **Failure to remove the old key** (step 8) still completes the local swap — the new key works — but is reported as `partial` with the old key's fingerprint and a non-zero exit, because an old key left authorized defeats the purpose of rotating.
 
+### `ssh-rotate <host>` — the host's own keys changed
+
+Strict pinning (§6) means a reinstalled or re-keyed server is refused until its new keys are accepted. `ssh-rotate` is the only path that replaces stored host keys after provisioning, so it is built around making that an informed, explicit decision.
+
+```text
+ 1. Validate <host>; it must be a by-host/ link (a provisioned name)
+ 2. Finish an interrupted earlier change if rehost.journal exists
+ 3. Refuse while an identity rotation on the host is unfinished
+ 4. Resolve where ssh connects: HostName and Port from `ssh -G <host>`
+    (refuses ProxyJump / ProxyCommand: ssh-keyscan cannot go through them)
+ 5. ssh-keyscan -p <port> <hostname>  →  SCAN; identical to stored → done
+ 6. Refuse if any scanned key is indexed to ANOTHER provisioned host
+ 7. Show every key: removed / added / unchanged, with SHA256 fingerprints,
+    every name of the host, and the address scanned. --dry-run stops here
+ 8. Acceptance, one of:
+      --expect <fp>  every expected fp is presented by the server, and at
+                     least one of them is an ADDED key
+      a terminal     the user types the host name
+    Neither → refuse. There is no --yes.
+ 9. Write known_host_keys.next; write rehost.journal "<old> <new>"
+10. complete_rehost (idempotent; also run by step 2):
+      rename host-uuid/<old> → host-uuid/<new>   (UUID of the new best key, §5)
+      known_host_keys.next → known_host_keys
+      write_host_pin                              (new pin, same identities)
+      repoint every by-host/ link to the host
+      drop the host's by-key/ entries; index_host_keys
+      drop per-connection links into the old location
+      remove rehost.journal
+11. log_event rehost (old and new fingerprints)
+```
+
+**What it protects.** The identities do not change: the per-user keys move with the directory, so `authorized_keys` on the server (which a reinstall may have kept, or which the user restores) still matches. Every name that pointed at the host keeps pointing at it. A key the store already holds for a different host cannot be moved over, which stops a server from claiming another provisioned host's identity this way.
+
+**What it relies on.** The scan is unauthenticated against the old keys by definition — the old keys are what changed. The defence is the fingerprint check by the user, against a channel the network attacker does not control. `--expect` exists so that check can be scripted without weakening it: a fingerprint the user did not supply is never accepted.
+
+**Limits.** Hosts reached through `ProxyJump` or `ProxyCommand` are refused rather than scanned directly; so are IPv6 literals. Per-host options the scan cannot see (e.g. `HostKeyAlias`) are not taken into account.
+
 ### `ssh-del [user@]host`
 
 ```text
@@ -564,7 +603,7 @@ ssh-unique-key/
 │   ├── ssh-del
 │   ├── ssh-conf
 │   ├── ssh-template
-│   ├── ssh-rotate               (rebuilt in Phase 5)
+│   ├── ssh-rotate               accept new host keys for a provisioned host
 │   ├── ssh-user-rotate
 │   ├── ssh-template-rotate      (rebuilt in Phase 5)
 │   ├── ssh-backup
