@@ -45,10 +45,11 @@ Options:
   --upgrade            Only rotate identities that would move to a stronger type
   --older-than <days>  Only rotate identities whose key is older than <days>
   --dry-run            Show what would happen; change nothing
+  --yes                Do not ask before rotating several identities
   --json               One JSON object per identity on stdout, summary last
-  -V, --verbose        Enable verbose output
+  -v, --verbose        Enable verbose output
   -h, --help           Show this help message
-  -v, --version        Show version information
+  -V, --version        Show version information
 EOF
     exit "${1:-0}"
 }
@@ -71,18 +72,19 @@ MARKER="ssh-unique-key-rotation-ok"
 RC_ROTATED=0; RC_FAILED=1; RC_PARTIAL=3; RC_SKIPPED=10; RC_PLANNED=11
 
 # --- Options --------------------------------------------------------------
-MODE=""; HOST_ARG=""; UPGRADE=0; OLDER_THAN=""; DRY_RUN=0; JSON=0
+MODE=""; HOST_ARG=""; UPGRADE=0; OLDER_THAN=""; DRY_RUN=0; JSON=0; ASSUME_YES=0
 POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         --all) MODE="all"; shift ;;
         --host) [ "$#" -ge 2 ] || usage 1; MODE="host"; HOST_ARG="$2"; shift 2 ;;
         --upgrade) UPGRADE=1; shift ;;
         --older-than) [ "$#" -ge 2 ] || usage 1; OLDER_THAN="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
         --json) JSON=1; shift ;;
         -*) echo "Unknown option $1" >&2; usage 1 ;;
         *) POSITIONAL+=("$1"); shift ;;
@@ -439,6 +441,18 @@ run_uuid() {
 }
 
 [ -d "$UUID_DIR" ] || err "No identities found ($UUID_DIR does not exist)."
+
+# Rotating many identities at once changes many servers: ask first, unless
+# it is only a dry run or --yes was given (the web UI asks in the browser).
+if [ -n "$MODE" ] && [ "$DRY_RUN" -eq 0 ] && [ "$ASSUME_YES" -eq 0 ]; then
+    [ -t 0 ] || err "Rotating several identities needs confirmation: run at a terminal, pass --yes, or try --dry-run first."
+    scope="every identity"; [ "$MODE" = "host" ] && scope="every user on $HOST_ARG"
+    filter=""
+    [ "$UPGRADE" -eq 1 ] && filter=" that can move to a stronger key type"
+    [ -n "$OLDER_THAN" ] && filter="$filter, older than $OLDER_THAN days"
+    read -r -p "Rotate $scope$filter? Each server is contacted. (y/N) " answer
+    [ "$answer" = "y" ] || [ "$answer" = "Y" ] || { echo "Nothing rotated." >&2; exit 1; }
+fi
 
 case "$MODE" in
     all)

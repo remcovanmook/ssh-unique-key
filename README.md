@@ -79,17 +79,19 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | :--- | :--- |
 | `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-rotate`). |
 | `ssh-del` | Remove your key for `user@host` from the server's `authorized_keys`, then delete it locally. When it was the last login on the host, the host is forgotten too. `--keep-remote` deletes locally only. |
-| `ssh-conf` | Edit host-specific SSH options (Port, Forwarding, etc.). |
+| `ssh-conf` | Show, set or remove a host's own SSH options: `ssh-conf myhost Port 2222`, `ssh-conf myhost LocalForward 8080 localhost:80`, `ssh-conf myhost --remove Port`. Checked with ssh before it is written; cannot loosen the host-key pin. |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
 | `ssh-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. |
-| `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. |
+| `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. `--host`/`--all` ask before rotating (or take `--yes`). |
 | `ssh-template-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
 | `ssh-backup` | Archive the key store, encrypted with GnuPG (passphrase, or `--recipient` for a GnuPG key). Plaintext only with an explicit `--no-encrypt`. The file is private (0600) and never overwrites an existing one. |
 | `ssh-restore` | Restore a backup, also onto another machine or user. The archive is checked before anything is replaced, and the current store is kept as `unique_keys.pre-restore-<time>`. |
-| `ssh-history` | View the operations log. |
+| `ssh-history` | View the operations log (recent entries by default; `keys <host>`, `templates`). |
 | `ssh-list` | List your hosts, their names, and your key on each: type, age, and anything that needs attention (weak key, not pinned, unfinished rotation). `ssh-list <host>` shows one host in detail; `--weak` and `--json` are available. |
 | `ssh-doctor` | Check that the installation is healthy — your ssh client, the `~/.ssh/config` block, and the key store — and say how to fix anything it finds. Changes nothing. |
 | `ssh-ui` | Launch the web-based management interface. |
+
+All commands take `-h` for help, `-v` for verbose output and `-V` for the version, as `ssh` does.
 
 ## Web UI
 

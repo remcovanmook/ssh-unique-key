@@ -26,9 +26,9 @@ that host in detail, including its host-key fingerprints.
 Options:
   --weak      Only logins whose key is weak (RSA under 3072 bits, DSA)
   --json      One JSON object per host, for scripts
-  -V, --verbose   Enable verbose output
+  -v, --verbose   Enable verbose output
   -h, --help      Show this help message
-  -v, --version   Show version information
+  -V, --version   Show version information
 EOF
     exit "${1:-0}"
 }
@@ -37,8 +37,8 @@ WEAK_ONLY=0; JSON=0; POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         --weak) WEAK_ONLY=1; shift ;;
         --json) JSON=1; shift ;;
         -*) echo "Unknown option $1" >&2; usage 1 ;;

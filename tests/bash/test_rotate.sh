@@ -230,7 +230,7 @@ new_case "--host --upgrade --json across several users"
 add_host alpha.test a
 add_user root rsa 2048; WEAK="$ID"
 add_user deploy ed25519; STRONG="$ID"; cp "$STRONG.pub" "$SANDBOX/$N/strong.pub"
-run --host alpha.test --upgrade --json
+run --host alpha.test --upgrade --json --yes
 check "exit 0" [ "$STATUS" -eq 0 ]
 check "every stdout line is JSON" python3 -c 'import json,sys; [json.loads(l) for l in sys.stdin]' <<<"$OUT"
 check "summary counts" [ "$(tail -1 <<<"$OUT")" = '{"ok":true,"rotated":1,"partial":0,"skipped":1,"planned":0,"failed":0}' ]
@@ -243,10 +243,21 @@ GOOD_REMOTE_HOSTKEY=$(cat "$FAKE_REMOTE/hostkey")
 add_host beta.test b; add_user root rsa 2048
 # The fake remote presents alpha's key, so beta fails pinning.
 echo "$GOOD_REMOTE_HOSTKEY" > "$FAKE_REMOTE/hostkey"
-run --all --json
+run --all --json --yes
 check "exit non-zero" [ "$STATUS" -ne 0 ]
 check "summary counts" [ "$(tail -1 <<<"$OUT")" = '{"ok":false,"rotated":1,"partial":0,"skipped":0,"planned":0,"failed":1}' ]
 check "healthy host rotated" [ "$(keytype "$GOOD.pub")" = "ED25519" ]
+
+new_case "bulk rotation asks first; --dry-run and --yes do not"
+add_host alpha.test a; add_user root rsa 2048
+run --all
+check "refused without a terminal or --yes" [ "$STATUS" -ne 0 ]
+check "says how to proceed" grep -q -- "--yes" "$SANDBOX/$N/stderr"
+check "nothing rotated" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+run --all --dry-run
+check "a dry run needs no confirmation" [ "$STATUS" -eq 0 ]
+run --all --yes
+check "--yes rotates" [ "$STATUS" -eq 0 ] && [ "$(keytype "$ID.pub")" = "ED25519" ]
 
 new_case "legacy <uuid> <user> form still works"
 add_host alpha.test a; add_user root rsa 2048

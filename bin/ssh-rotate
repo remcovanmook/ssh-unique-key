@@ -53,9 +53,9 @@ Options:
   --expect <SHA256:...>  Accept without prompting if the server presents this
                          fingerprint (verified out of band). Repeatable.
   --dry-run              Show the change; accept nothing
-  -V, --verbose          Enable verbose output
+  -v, --verbose          Enable verbose output
   -h, --help             Show this help message
-  -v, --version          Show version information
+  -V, --version          Show version information
 EOF
     exit "${1:-0}"
 }
@@ -66,8 +66,8 @@ POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --expect)
             [ "$#" -ge 2 ] || usage 1
