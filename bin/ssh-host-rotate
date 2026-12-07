@@ -1,5 +1,5 @@
 #!/bin/bash
-# ssh-rotate — accept NEW host keys for a provisioned host (after the server
+# ssh-host-rotate — accept NEW host keys for a provisioned host (after the server
 # was reinstalled or re-keyed), keeping every identity on it.
 #
 # Every connection to a provisioned host is strictly pinned to the keys
@@ -19,6 +19,15 @@
 #   * the change is journalled (rehost.journal) and every completion step is
 #     idempotent, so an interrupted run is finished by the next one.
 #
+# --accept-added covers the common, safe case of a server that GAINED keys
+# (e.g. a new algorithm after an upgrade) and kept the old ones. It does not
+# scan: it logs in with one of your identities on a connection pinned to the
+# stored keys and lets ssh's UpdateHostKeys learn the server's full key set.
+# The server must prove it holds each new private key (hostkeys-prove@
+# openssh.com) on that already-verified connection, so no fingerprint check
+# is needed. If any stored key is gone, it refuses: that is a re-key, and
+# needs the full, confirmed path above.
+#
 # Written for /bin/bash 3.2 (macOS). No `set -e`: every step is checked.
 set -u
 umask 077
@@ -37,7 +46,7 @@ source "${SCRIPT_DIR}/_validators.inc.sh"
 
 usage() {
     cat <<'EOF'
-Usage: ssh-rotate [options] <host>
+Usage: ssh-host-rotate [options] <host>
 
 Accept new host keys for a provisioned host, e.g. after the server was
 reinstalled. Scans the host, shows the old and new key fingerprints, and asks
@@ -52,6 +61,10 @@ intercepting the connection.
 Options:
   --expect <SHA256:...>  Accept without prompting if the server presents this
                          fingerprint (verified out of band). Repeatable.
+  --accept-added         The server only GAINED keys: learn them over a login
+                         verified with the stored keys (the server proves it
+                         holds each new key), without prompting. Refuses if
+                         any stored key is gone.
   --dry-run              Show the change; accept nothing
   -v, --verbose          Enable verbose output
   -h, --help             Show this help message
@@ -61,6 +74,7 @@ EOF
 }
 
 DRY_RUN=0
+ACCEPT_ADDED=0
 EXPECT=()
 POSITIONAL=()
 while [ "$#" -gt 0 ]; do
@@ -69,6 +83,7 @@ while [ "$#" -gt 0 ]; do
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
+        --accept-added) ACCEPT_ADDED=1; shift ;;
         --expect)
             [ "$#" -ge 2 ] || usage 1
             case "$2" in
@@ -82,6 +97,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+if [ "$ACCEPT_ADDED" -eq 1 ] && [ "${#EXPECT[@]}" -gt 0 ]; then
+    err "--accept-added and --expect cannot be combined."
+fi
 NAME=$(validate_hostname "${POSITIONAL[0]}") || exit 1
 
 [ -d "$UUID_DIR" ] || err "No provisioned hosts ($UUID_DIR does not exist)."
@@ -102,7 +120,7 @@ acquire_lock() {
     mkdir "$LOCK" 2>/dev/null || return 1
     echo "$$" > "$LOCK/pid"; LOCK_HELD=1; return 0
 }
-acquire_lock || err "Another ssh-rotate is running."
+acquire_lock || err "Another ssh-host-rotate is running."
 
 # --- Completing a change (idempotent) --------------------------------------
 # complete_rehost OLD_UUID NEW_UUID
@@ -187,16 +205,75 @@ PROXY=$(printf '%s\n' "$G" | awk '($1 == "proxyjump" || $1 == "proxycommand") &&
 case "$PORT" in ''|*[!0-9]*) err "Cannot scan $NAME: bad port ($PORT)." ;; esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || err "Cannot scan $NAME: bad port ($PORT)."
 
-info "Scanning $NAME ($HN, port $PORT${PROXY:+, via $PROXY})..."
-SCAN_RC=0
-SCAN=$(scan_host_keys "$NAME") || SCAN_RC=$?
-[ "$SCAN_RC" -eq 2 ] && err "$NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer. Nothing changed."
-[ -n "$SCAN" ] || err "Scan failed: $NAME did not answer. Nothing changed."
 STORED=$(stored_host_keys "$OLD_DIR/known_host_keys" | sort -u)
+[ -n "$STORED" ] || err "No stored host keys for $NAME."
+
+# prove_host_keys -> the server's host keys ("<type> <base64>", sorted), as
+# learned by ssh's UpdateHostKeys over a login that is verified with the
+# STORED keys only. ssh adds a new key to the file only after the server has
+# signed with it (hostkeys-prove), and drops stored keys the server no
+# longer has. Returns non-zero if no identity on the host can log in.
+prove_host_keys() {
+    local work id user rc base
+    work=$(mktemp -d "${TMPDIR:-/tmp}/sshuk-hostrot.XXXXXX") || return 1
+    printf '%s\n' "$STORED" | awk -v h="$NAME" 'NF == 2 {print h" "$1" "$2}' > "$work/kh"
+    base=(
+        -o "UserKnownHostsFile=$work/kh" -o "GlobalKnownHostsFile=/dev/null"
+        -o "StrictHostKeyChecking=yes" -o "HostKeyAlias=$NAME" -o "CheckHostIP=no"
+        -o "UpdateHostKeys=yes" -o "HashKnownHosts=no" -o "BatchMode=yes"
+        -o "IdentitiesOnly=yes" -o "IdentityAgent=none" -o "PreferredAuthentications=publickey"
+        -o "ControlMaster=no" -o "ControlPath=none" -o "ForwardAgent=no"
+        -o "ClearAllForwardings=yes" -o "ConnectTimeout=10" -o "LogLevel=ERROR"
+    )
+    if ssh -o KnownHostsCommand=none -G sshuk-probe.invalid >/dev/null 2>&1 </dev/null; then
+        base+=(-o "KnownHostsCommand=none")
+    fi
+    rc=1
+    for id in "$OLD_DIR"/*/identity; do
+        [ -f "$id" ] || continue
+        user=$(basename "$(dirname "$id")")
+        is_valid_user "$user" || continue
+        debug "Logging in as $user, verified with the stored keys..."
+        # The remote command does nothing; the host keys arrive and are
+        # proven while the session is open.
+        if ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} "${base[@]}" -i "$id" -l "$user" -- "$NAME" true \
+            </dev/null >/dev/null 2>"$work/err"; then
+            rc=0; break
+        fi
+        if grep -q "Host key verification failed\|HOST IDENTIFICATION HAS CHANGED" "$work/err"; then
+            rc=3; break
+        fi
+    done
+    if [ "$rc" -eq 0 ]; then
+        awk '$1 !~ /^[#@]/ && NF >= 3 && $3 ~ /^AAAA/ {print $2" "$3}' "$work/kh" | sort -u
+    fi
+    rm -rf "$work"
+    return "$rc"
+}
+
+SCAN_RC=0
+if [ "$ACCEPT_ADDED" -eq 1 ]; then
+    info "Logging in to $NAME ($HN, port $PORT${PROXY:+, via $PROXY}) with the stored host keys..."
+    SCAN=$(prove_host_keys) || SCAN_RC=$?
+    case "$SCAN_RC" in
+        0) ;;
+        3) err "$NAME does not present any stored host key: this is not an addition. Run ssh-host-rotate $NAME without --accept-added. Nothing changed." ;;
+        *) err "Could not log in to $NAME with any of your identities on it, so no keys could be proven. Run ssh-host-rotate $NAME without --accept-added. Nothing changed." ;;
+    esac
+    [ -n "$SCAN" ] || err "No host keys learned from $NAME. Nothing changed."
+else
+    info "Scanning $NAME ($HN, port $PORT${PROXY:+, via $PROXY})..."
+    SCAN=$(scan_host_keys "$NAME") || SCAN_RC=$?
+    [ "$SCAN_RC" -eq 2 ] && err "$NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer. Nothing changed."
+    [ -n "$SCAN" ] || err "Scan failed: $NAME did not answer. Nothing changed."
+fi
 
 if [ "$SCAN" = "$STORED" ]; then
     info "The host keys of $NAME have not changed. Nothing to do."
     exit 0
+fi
+if [ "$ACCEPT_ADDED" -eq 1 ] && [ -n "$(comm -23 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))" ]; then
+    err "$NAME no longer has every stored host key: that is a re-key, not an addition. Run ssh-host-rotate $NAME without --accept-added. Nothing changed."
 fi
 
 # A key the store already knows for ANOTHER host must not be moved over to
@@ -270,7 +347,9 @@ if [ "$DRY_RUN" -eq 1 ]; then
 fi
 
 # --- Acceptance -------------------------------------------------------------
-if [ "${#EXPECT[@]}" -gt 0 ]; then
+if [ "$ACCEPT_ADDED" -eq 1 ]; then
+    info "Accepted: the server proved it holds each added key, on a connection verified with the stored keys."
+elif [ "${#EXPECT[@]}" -gt 0 ]; then
     matched_added=0
     for e in "${EXPECT[@]}"; do
         case "$SCAN_FPS" in
@@ -285,7 +364,7 @@ if [ "${#EXPECT[@]}" -gt 0 ]; then
     info "Expected fingerprint presented by the server."
 else
     if [ ! -t 0 ]; then
-        err "Not accepted: run ssh-rotate at a terminal, or pass --expect <fingerprint> verified out of band. Nothing changed."
+        err "Not accepted: run ssh-host-rotate at a terminal, or pass --expect <fingerprint> verified out of band. Nothing changed."
     fi
     printf 'Type the host name (%s) to accept the new keys: ' "$NAME" >&2
     ANSWER=""
@@ -302,9 +381,10 @@ printf '%s\n' "$SCAN" | awk -v n="$NAME" '{print n" "$0}' > "$OLD_DIR/known_host
 printf '%s %s\n' "$OLD" "$NEW" > "$JOURNAL.tmp" && mv -f "$JOURNAL.tmp" "$JOURNAL" ||
     { rm -f "$OLD_DIR/known_host_keys.next"; err "Could not write $JOURNAL. Nothing changed."; }
 if ! complete_rehost "$OLD" "$NEW"; then
-    err "The change is incomplete; $JOURNAL is kept. Run ssh-rotate $NAME again to finish it."
+    err "The change is incomplete; $JOURNAL is kept. Run ssh-host-rotate $NAME again to finish it."
 fi
-log_event "rehost" "$NAME" "UUID ${OLD:0:8} -> ${NEW:0:8}; removed:${SUMMARY_REMOVED:- none}; added:${SUMMARY_ADDED:- none}"
+EVENT=rehost; [ "$ACCEPT_ADDED" -eq 1 ] && EVENT=rehost-added
+log_event "$EVENT" "$NAME" "UUID ${OLD:0:8} -> ${NEW:0:8}; removed:${SUMMARY_REMOVED:- none}; added:${SUMMARY_ADDED:- none}"
 info "New host keys accepted for:$NAMES"
 info "Your keys for each user on the host were kept."
 exit 0

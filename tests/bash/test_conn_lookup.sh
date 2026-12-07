@@ -209,7 +209,7 @@ mark A; check "provisioned host still logs in" connect alpha.test
 refute "and is still not shown the classical key" saw A "$FP_CLASSIC"
 
 # --- the server is re-keyed (reinstalled) -----------------------------------
-CASE="re-keyed server: refused, accepted with ssh-rotate, same identity after"
+CASE="re-keyed server: refused, accepted with ssh-host-rotate, same identity after"
 kill "$(cat "$S/A.pid")" 2>/dev/null; sleep 0.5
 rm -f "$S/A.pid" "$S/hostkey_A" "$S/hostkey_A.pub"
 ssh-keygen -q -t ed25519 -N "" -f "$S/hostkey_A"
@@ -218,13 +218,13 @@ NEW_FP_A=$(ssh-keygen -l -f "$S/hostkey_A.pub" | awk '{print $2}')
 mark A; refute "logs in before the new key is accepted" connect alpha.test
 check "refused at host-key verification" grep -q "Host key verification failed" <<<"$OUT"
 refute "server was shown any key" saw A "SHA256:"
-"$K/bin/ssh-rotate" --dry-run alpha.test >"$S/rotate.out" 2>&1 </dev/null
+"$K/bin/ssh-host-rotate" --dry-run alpha.test >"$S/rotate.out" 2>&1 </dev/null
 check "dry run shows the new fingerprint" grep -q "added.*$NEW_FP_A" "$S/rotate.out"
 refute "dry run accepts it" connect alpha.test
-"$K/bin/ssh-rotate" alpha.test >"$S/rotate.out" 2>&1 </dev/null
+"$K/bin/ssh-host-rotate" alpha.test >"$S/rotate.out" 2>&1 </dev/null
 refute "accepted without confirmation" connect alpha.test
-"$K/bin/ssh-rotate" --expect "$NEW_FP_A" alpha.test >"$S/rotate.out" 2>&1 </dev/null; ROT=$?
-check "ssh-rotate accepts the verified key" [ "$ROT" -eq 0 ]
+"$K/bin/ssh-host-rotate" --expect "$NEW_FP_A" alpha.test >"$S/rotate.out" 2>&1 </dev/null; ROT=$?
+check "ssh-host-rotate accepts the verified key" [ "$ROT" -eq 0 ]
 mark A; check "logs in again" connect alpha.test
 check "with the same identity as before" saw A "$(fp_unique A)"
 refute "server was shown the classical key" saw A "$FP_CLASSIC"

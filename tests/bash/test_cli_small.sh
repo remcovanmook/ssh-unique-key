@@ -150,7 +150,7 @@ check "plain ed25519 wins when present" [ "$(pick "$SCAN2")" = "$(h "ssh-ed25519
 check "rsa-only host whose key data happens to contain 'ecdsa'" [ "$(ktype "h ssh-rsa AAAAxecdsax")" = "rsa" ]
 
 CASE="-V is version and -v is verbose, as in ssh"
-for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
+for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-host-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
     out=$("$cmd" -V 2>&1 </dev/null)
     check "$cmd -V prints the version" grep -q "ssh-unique-key version" <<<"$out"
 done
