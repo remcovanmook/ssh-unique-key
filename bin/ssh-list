@@ -25,6 +25,8 @@ that host in detail, including its host-key fingerprints.
 
 Options:
   --weak      Only logins whose key is weak (RSA under 3072 bits, DSA)
+  --upgradable  Only logins whose own key is below the strongest type
+                (anything but mldsa44-ed25519; templates are not counted)
   --json      One JSON object per host, for scripts
   -v, --verbose   Enable verbose output
   -h, --help      Show this help message
@@ -32,7 +34,11 @@ Options:
 EOF
     exit "${1:-0}"
 }
+# Key types, strongest first (the order ssh-user-rotate --upgrade follows):
+#   mldsa44-ed25519 (post-quantum hybrid) > ed25519 > ecdsa > rsa >= 3072
+#   weak: rsa under 3072 bits, dsa
 
+UPGRADABLE_ONLY=0
 WEAK_ONLY=0; JSON=0; POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -40,6 +46,7 @@ while [ "$#" -gt 0 ]; do
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
         --weak) WEAK_ONLY=1; shift ;;
+        --upgradable) UPGRADABLE_ONLY=1; shift ;;
         --json) JSON=1; shift ;;
         -*) echo "Unknown option $1" >&2; usage 1 ;;
         *) POSITIONAL+=("$1"); shift ;;
@@ -53,10 +60,12 @@ if [ ! -d "$UUID_DIR" ]; then
 fi
 NOW=$(date +%s)
 
-# login_info DIR USER -> sets L_KEY L_AGE L_FP L_NOTES L_WEAK
+# login_info DIR USER -> sets L_KEY L_AGE L_FP L_NOTES L_WEAK L_RANK L_UP
+# (L_RANK: key_info's rank, -1 unknown; L_UP: 1 if the login's own key is
+# below the strongest type and could be rotated up)
 login_info() {
     local id="$1/$2/identity" t
-    L_KEY="-"; L_AGE="-"; L_FP=""; L_NOTES=""; L_WEAK=0
+    L_KEY="-"; L_AGE="-"; L_FP=""; L_NOTES=""; L_WEAK=0; L_RANK=-1; L_UP=0
     if [ -L "$id" ]; then
         t=$(basename "$(dirname "$(readlink "$id")")")
         L_KEY="template:$t"
@@ -68,7 +77,10 @@ login_info() {
     if [ -f "$id.pub" ] && key_info "$id.pub"; then
         [ -L "$id" ] || L_KEY="$KI_LABEL"
         L_FP="$KI_FP"
+        L_RANK=$KI_RANK
         if [ "$KI_RANK" -ge 0 ] && [ "$KI_RANK" -lt 20 ]; then L_WEAK=1; L_NOTES="${L_NOTES:+$L_NOTES, }weak"; fi
+        [ "$KI_RANK" -ge 50 ] && L_NOTES="${L_NOTES:+$L_NOTES, }post-quantum"
+        if [ ! -L "$id" ] && [ "$KI_RANK" -ge 0 ] && [ "$KI_RANK" -lt 50 ]; then L_UP=1; fi
     elif [ ! -L "$id" ]; then
         L_NOTES="${L_NOTES:+$L_NOTES, }no public key"
     fi
@@ -156,13 +168,14 @@ for U in $(host_list); do
         for u in $(users_of "$D"); do
             login_info "$D" "$u"
             [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+            [ "$UPGRADABLE_ONLY" -eq 1 ] && [ "$L_UP" -eq 0 ] && continue
             any=1
-            out="$out$sep{\"user\":\"$(json_str "$u")\",\"key\":\"$(json_str "$L_KEY")\",\"fingerprint\":\"$L_FP\",\"age_days\":${L_AGE%d},\"weak\":$([ "$L_WEAK" -eq 1 ] && echo true || echo false),\"notes\":\"$(json_str "$L_NOTES")\"}"
+            out="$out$sep{\"user\":\"$(json_str "$u")\",\"key\":\"$(json_str "$L_KEY")\",\"fingerprint\":\"$L_FP\",\"age_days\":${L_AGE%d},\"weak\":$([ "$L_WEAK" -eq 1 ] && echo true || echo false),\"rank\":$L_RANK,\"upgradable\":$([ "$L_UP" -eq 1 ] && echo true || echo false),\"notes\":\"$(json_str "$L_NOTES")\"}"
             sep=","
         done
         out="$out]}"
         out=${out//\"age_days\":-,/\"age_days\":null,}
-        if [ "$WEAK_ONLY" -eq 0 ] || [ "$any" -eq 1 ]; then printf '%s\n' "$out"; fi
+        if { [ "$WEAK_ONLY" -eq 0 ] && [ "$UPGRADABLE_ONLY" -eq 0 ]; } || [ "$any" -eq 1 ]; then printf '%s\n' "$out"; fi
         continue
     fi
 
@@ -170,6 +183,7 @@ for U in $(host_list); do
     for u in $(users_of "$D"); do
         login_info "$D" "$u"
         [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+            [ "$UPGRADABLE_ONLY" -eq 1 ] && [ "$L_UP" -eq 0 ] && continue
         notes="$L_NOTES"
         if [ "$first_row" -eq 1 ]; then
             [ -n "$HOST_NOTES" ] && notes="$HOST_NOTES${notes:+; $notes}"
@@ -180,7 +194,7 @@ for U in $(host_list); do
         fi
         SHOWN=$((SHOWN + 1))
     done
-    if [ "$first_row" -eq 1 ] && [ "$WEAK_ONLY" -eq 0 ]; then
+    if [ "$first_row" -eq 1 ] && [ "$WEAK_ONLY" -eq 0 ] && [ "$UPGRADABLE_ONLY" -eq 0 ]; then
         printf '%-34s %-12s %-16s %6s  %s\n' "$LABEL" "-" "-" "-" "${HOST_NOTES:+$HOST_NOTES, }no logins"
     fi
 done
@@ -193,6 +207,7 @@ for l in "$HOST_DIR"/*; do
     for u in $(users_of "$l"); do
         login_info "$l" "$u"
         [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+            [ "$UPGRADABLE_ONLY" -eq 1 ] && [ "$L_UP" -eq 0 ] && continue
         if [ "$JSON" -eq 1 ]; then
             printf '{"id":null,"names":["%s"],"pinned":false,"hand_made":true,"logins":[{"user":"%s","key":"%s","fingerprint":"%s","notes":"%s"}]}\n' \
                 "$(json_str "$n")" "$(json_str "$u")" "$(json_str "$L_KEY")" "$L_FP" "$(json_str "$L_NOTES")"

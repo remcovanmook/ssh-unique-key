@@ -77,7 +77,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 
 | Command | Description |
 | :--- | :--- |
-| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-host-rotate`). If the key cannot be copied (no working key or password, or Ctrl-C), it prints the one command to run on the server, then `ssh-new user@host` again finishes the setup. |
+| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-host-rotate`). If the key cannot be copied (no working key or password, or Ctrl-C), it prints the one command to run on the server, then `ssh-new user@host` again finishes the setup. When both your OpenSSH and the server take the post-quantum hybrid `ssh-mldsa44-ed25519`, the new login is moved to it straight away (through `ssh-user-rotate`, so the hybrid key must log in before the first key is removed). |
 | `ssh-del` | Remove your key for `user@host` from the server's `authorized_keys`, then delete it locally. When it was the last login on the host, the host is forgotten too. `--keep-remote` deletes locally only. |
 | `ssh-conf` | Show, set or remove a host's own SSH options: `ssh-conf myhost Port 2222`, `ssh-conf myhost LocalForward 8080 localhost:80`, `ssh-conf myhost --remove Port`. Checked with ssh before it is written; cannot loosen the host-key pin. |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
@@ -87,7 +87,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-backup` | Archive the key store, encrypted with GnuPG (passphrase, or `--recipient` for a GnuPG key). Plaintext only with an explicit `--no-encrypt`. The file is private (0600) and never overwrites an existing one. |
 | `ssh-restore` | Restore a backup, also onto another machine or user. The archive is checked before anything is replaced, and the current store is kept as `unique_keys.pre-restore-<time>`. |
 | `ssh-history` | View the operations log (recent entries by default; `keys <host>`, `templates`). |
-| `ssh-list` | List your hosts, their names, and your key on each: type, age, and anything that needs attention (weak key, not pinned, unfinished rotation). `ssh-list <host>` shows one host in detail; `--weak` and `--json` are available. |
+| `ssh-list` | List your hosts, their names, and your key on each: type, age, and anything that needs attention (weak key, not pinned, unfinished rotation); post-quantum keys are marked. `ssh-list <host>` shows one host in detail; `--weak`, `--upgradable` (below the top of the ladder) and `--json` (with each key's rank) are available. |
 | `ssh-doctor` | Check that the installation is healthy — your ssh client, the `~/.ssh/config` block, and the key store — and say how to fix anything it finds. Changes nothing. |
 | `ssh-ui` | Launch the web-based management interface. |
 

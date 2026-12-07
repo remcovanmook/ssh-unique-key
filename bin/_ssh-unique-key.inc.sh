@@ -275,21 +275,38 @@ write_scan_pin() {
 
 # check_key_auth_support USER@HOST PINFILE — does the server offer publickey
 # authentication? Asks it without authenticating, verified against PINFILE,
-# never prompting.
+# never prompting. Also sets SERVER_SIG_ALGS to the signature algorithms the
+# server says it accepts for user keys (server-sig-algs; empty if it did not
+# say). Both are hints from the server, only pattern-matched.
+SERVER_SIG_ALGS=""
 check_key_auth_support() {
     local HOST="$1"
     debug "Checking publickey auth support for $HOST..."
     local OUTPUT
-    OUTPUT=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -o PreferredAuthentications=none -o ConnectTimeout=10 -o BatchMode=yes \
+    OUTPUT=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -v -o PreferredAuthentications=none -o ConnectTimeout=10 -o BatchMode=yes \
         -o UserKnownHostsFile="$2" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
         -o ControlMaster=no -o ControlPath=none -- "$HOST" true 2>&1 </dev/null || true)
-    if echo "$OUTPUT" | grep -q "publickey"; then
+    SERVER_SIG_ALGS=$(printf '%s\n' "$OUTPUT" | sed -n 's/.*server-sig-algs=<\([a-zA-Z0-9@.,_-]*\)>.*/\1/p' | head -1)
+    # Only the server's list of methods counts: verbose output mentions
+    # "publickey" elsewhere too (e.g. the publickey-hostbound extension).
+    if printf '%s\n' "$OUTPUT" | grep -qE 'Authentications that can continue: ?([a-z-]+,)*publickey|Permission denied \(([a-z-]+,)*publickey'; then
         debug "Host supports publickey auth."
         return 0
     else
         debug "Host does NOT support publickey auth. Output: $OUTPUT"
         return 1
     fi
+}
+
+# ssh_has_key_type TYPE — this ssh can use keys of TYPE (as `ssh -Q key`
+# names them, e.g. ssh-mldsa44-ed25519).
+ssh_has_key_type() { ssh -Q key 2>/dev/null | grep -qxF -- "$1"; }
+
+# pq_upgrade_available — the post-quantum hybrid key type is usable here
+# and the last check_key_auth_support found the server accepting it.
+pq_upgrade_available() {
+    case ",$SERVER_SIG_ALGS," in *,ssh-mldsa44-ed25519,*) ;; *) return 1 ;; esac
+    ssh_has_key_type ssh-mldsa44-ed25519
 }
 
 get_legacy_options() {

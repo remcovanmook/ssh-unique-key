@@ -29,6 +29,7 @@ usage() {
 TEMPLATE_NAME=""
 LEGACY_MODE=0
 NO_CONNECT=0
+PQ_CANDIDATE=0
 COMMENT_TEXT=""
 NO_COMMENT=0
 KEY_COMMENT=""
@@ -270,6 +271,7 @@ if [ ! -f "$KEY_FILE" ]; then
             K_ARGS=()
         fi
         ssh-keygen -t "$K_TYPE" -f "$KEY_FILE" -N "" -C "$KEY_COMMENT" "${K_ARGS[@]}"
+        PQ_CANDIDATE=1
         chmod 600 "$KEY_FILE"
         log_event "gen-key" "$USER_HOST_ARG" "Type: $K_TYPE"
     fi
@@ -385,6 +387,17 @@ index_host_keys "$CANONICAL" || warn "Could not index the host keys; this host w
 if [ "$NO_CONNECT" -eq 1 ]; then
     info "Setup complete. Connection skipped (--no-connect)."
     exit 0
+fi
+
+# A new key is generated as the strongest type every server handles (the
+# host-key types). If this server also takes the post-quantum hybrid, move to
+# it now through ssh-user-rotate: it installs the new key over the working
+# login, proves the new key logs in before removing the old one, and keeps
+# the old key if the server turns the hybrid down after all.
+if [ "$PQ_CANDIDATE" -eq 1 ] && [ ! -L "$KEY_FILE" ] && pq_upgrade_available; then
+    info "$HOST_NAME accepts the post-quantum hybrid key type (mldsa44-ed25519); moving to it..."
+    "$SCRIPT_DIR/ssh-user-rotate" --upgrade "$USER_HOST_ARG" </dev/null ||
+        warn "Kept the $K_TYPE key; ssh-user-rotate --upgrade $USER_HOST_ARG can try again later."
 fi
 
 info "Connecting..."

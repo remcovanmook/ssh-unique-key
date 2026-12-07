@@ -111,7 +111,8 @@ keygen_type() {
     case "$1" in mldsa44-ed25519) echo "ssh-mldsa44-ed25519" ;; *) echo "$1" ;; esac
 }
 # Can this machine's OpenSSH make and use keys of TYPE (an ssh -Q key name)?
-local_supports() { ssh -Q key 2>/dev/null | grep -qxF -- "$1"; }
+local_supports() { ssh_has_key_type "$1"; }
+ssh_config_args          # sets SSH_CFG (-F when $HOME is not the account's home)
 new_key_label() {
     case "$1" in rsa) echo "rsa-4096" ;; ecdsa) echo "ecdsa-256" ;; *) echo "$1" ;; esac
 }
@@ -149,7 +150,7 @@ alias_for_uuid() {
     pin=$(mktemp "${TMPDIR:-/tmp}/sshuk-alias.XXXXXX") || { printf '%s\n' "$first"; return 0; }
     for host in $names; do
         stored_host_keys "$UUID_DIR/$1/known_host_keys" | awk -v h="$host" '{print h" "$0}' > "$pin"
-        out=$(ssh -v -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null \
+        out=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -v -o "UserKnownHostsFile=$pin" -o GlobalKnownHostsFile=/dev/null \
             -o StrictHostKeyChecking=yes -o "HostKeyAlias=$host" -o BatchMode=yes \
             -o PreferredAuthentications=none -o ConnectTimeout=5 -o ControlPath=none \
             -- "$host" true 2>&1 </dev/null)
@@ -311,6 +312,7 @@ rotate_one() {
     stored_host_keys "$KNOWN" | awk -v h="$HOST" '{print h" "$0}' > "$WORK_DIR/pin"
     [ -s "$WORK_DIR/pin" ] || finish failed "no usable stored host keys; nothing changed"
     SSH_BASE=(
+        ${SSH_CFG[@]+"${SSH_CFG[@]}"}
         -o "UserKnownHostsFile=$WORK_DIR/pin" -o "GlobalKnownHostsFile=/dev/null"
         -o "StrictHostKeyChecking=yes" -o "HostKeyAlias=$HOST"
         -o "UpdateHostKeys=no" -o "BatchMode=yes" -o "IdentitiesOnly=yes"

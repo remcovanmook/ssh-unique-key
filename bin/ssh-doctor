@@ -54,6 +54,7 @@ N_FAIL=0; N_WARN=0
 section() { [ "$QUIET" -eq 1 ] || printf '\n%s\n' "$1"; }
 ok()   { [ "$QUIET" -eq 1 ] || printf '  %s[ok]%s   %s\n' "$C_OK" "$C_OFF" "$1"; }
 warnc() { N_WARN=$((N_WARN + 1)); printf '  %s[warn]%s %s\n' "$C_WARN" "$C_OFF" "$1"; [ -z "${2:-}" ] || printf '         -> %s\n' "$2"; }
+note() { [ "$QUIET" -eq 1 ] || { printf '  [info] %s\n' "$1"; [ -z "${2:-}" ] || printf '         -> %s\n' "$2"; }; }
 fail() { N_FAIL=$((N_FAIL + 1)); printf '  %s[FAIL]%s %s\n' "$C_FAIL" "$C_OFF" "$1"; [ -z "${2:-}" ] || printf '         -> %s\n' "$2"; }
 
 REINSTALL="re-run ./install.sh from the ssh-unique-key checkout"
@@ -155,7 +156,7 @@ else
         fail "a host-key change was interrupted" "run ssh-host-rotate with one of the host's names to finish it"
     fi
 
-    N_HOSTS=0; N_LOGINS=0; N_NAMES=0; N_TRUSTED=0; N_STRAY=0
+    N_HOSTS=0; N_LOGINS=0; N_NAMES=0; N_TRUSTED=0; N_STRAY=0; N_PRE_PQ=0
     for d in "$UUID_DIR"/*/; do
         [ -d "$d" ] || continue
         d=${d%/}; u=$(basename "$d")
@@ -207,8 +208,12 @@ else
                     600|400) ;;
                     *) fail "$user@$label: private key is readable by others ($(file_mode "$id"))" "chmod 600 '$id'" ;;
                 esac
-                if [ -f "$id.pub" ] && key_info "$id.pub" && [ "$KI_RANK" -ge 0 ] && [ "$KI_RANK" -lt 20 ]; then
-                    warnc "$user@$label: weak key ($KI_LABEL)" "ssh-user-rotate --upgrade $user@$label"
+                if [ -f "$id.pub" ] && key_info "$id.pub" && [ "$KI_RANK" -ge 0 ]; then
+                    if [ "$KI_RANK" -lt 20 ]; then
+                        warnc "$user@$label: weak key ($KI_LABEL)" "ssh-user-rotate --upgrade $user@$label"
+                    elif [ "$KI_RANK" -lt 50 ]; then
+                        N_PRE_PQ=$((N_PRE_PQ + 1))
+                    fi
                 fi
             fi
             if [ -e "$ud/identity.next" ] || [ -e "$ud/.rotate.lock" ]; then
@@ -260,6 +265,12 @@ else
     fi
 
     ok "$N_HOSTS hosts, $N_NAMES names, $N_LOGINS logins"
+    # Not a problem: the post-quantum hybrid is the top of the ladder, and
+    # only some servers accept it. Said only when this ssh can make one.
+    if [ "$N_PRE_PQ" -gt 0 ] && ssh_has_key_type ssh-mldsa44-ed25519; then
+        note "$N_PRE_PQ login(s) could move to the post-quantum hybrid (mldsa44-ed25519) where the server accepts it" \
+            "ssh-user-rotate --upgrade --all --dry-run shows which"
+    fi
 fi
 
 # --- summary --------------------------------------------------------------------
