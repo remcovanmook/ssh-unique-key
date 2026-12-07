@@ -82,7 +82,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-conf` | Edit host-specific SSH options (Port, Forwarding, etc.). |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
 | `ssh-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
-| `ssh-user-rotate` | Rotate a user's keypair for a specific host. |
+| `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. |
 | `ssh-template-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
 | `ssh-backup` | Create an encrypted archive of the key store. |
 | `ssh-restore` | Restore keys from a backup archive. |

@@ -1,119 +1,510 @@
 #!/bin/bash
-set -e
+# ssh-user-rotate — rotate per-host identity keys, one at a time or in bulk,
+# moving each to the strongest key type the host accepts.
+#
+# Safety properties (ARCHITECTURE.md §7 "ssh-user-rotate"):
+#   * Every connection is pinned to the stored host keys (StrictHostKeyChecking
+#     =yes against a private pin file). A changed host key aborts that host.
+#   * The new key is durable on disk (identity.next) before the remote is
+#     touched, and the old key is removed from the remote only after a login
+#     that is positively attributed to the new key. An interrupted run is
+#     resumed or rolled back on the next invocation; it cannot lock you out.
+#   * No value is ever interpolated into a remote command. The remote scripts
+#     below are constants; key material travels on stdin.
+#   * The capability probe is only a hint. The login test is the proof.
+#
+# Written for /bin/bash 3.2 (macOS). No `set -e`: every step is checked
+# explicitly, because a failure mid-rotation needs deliberate handling.
+set -u
+umask 077
 SCRIPT_DIR=$(dirname "$0")
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+# shellcheck source=./_validators.inc.sh
+source "${SCRIPT_DIR}/_validators.inc.sh"
 
 usage() {
-    echo "Usage: ssh-user-rotate <uuid> <user_dir_name>"
-    echo "Example: ssh-user-rotate 5f4dcc3b5aa765d61d8327deb882cf99 my-server"
-    exit 1
+    cat <<'EOF'
+Usage: ssh-user-rotate [options] <user@host>     rotate one identity
+       ssh-user-rotate [options] <uuid> <user>   rotate one identity (by UUID)
+       ssh-user-rotate [options] --host <host>   rotate every user on a host
+       ssh-user-rotate [options] --all           rotate every identity
+
+Each identity gets a new key of the strongest type the host accepts
+(ed25519 > ecdsa > rsa-4096). A rotation never moves to a weaker type.
+Template-linked identities (hardware keys, OpenPubKey) are skipped.
+
+Options:
+  --upgrade            Only rotate identities that would move to a stronger type
+  --older-than <days>  Only rotate identities whose key is older than <days>
+  --dry-run            Show what would happen; change nothing
+  --json               One JSON object per identity on stdout, summary last
+  -V, --verbose        Enable verbose output
+  -h, --help           Show this help message
+  -v, --version        Show version information
+EOF
+    exit "${1:-0}"
 }
 
-if [ "$#" -ne 2 ]; then usage; fi
+# --- Remote scripts -------------------------------------------------------
+# Constants, run as: exec sh -c '<script>'. Single line and free of single
+# quotes so they survive any login shell. Input arrives on stdin only.
+#
+# Add: stdin = one authorized_keys line. Idempotent.
+# shellcheck disable=SC2016
+REMOTE_ADD='umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" || exit 2; IFS= read -r k; [ -n "$k" ] || exit 2; touch "$f" || exit 2; if grep -qxF -- "$k" "$f"; then exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 2; fi; printf "%s\n" "$k" >> "$f" || exit 2'
+# Remove: stdin line 1 = "<type> <base64>" to remove, line 2 = "<type>
+# <base64>" that MUST still be present afterwards. Exits 3 and changes
+# nothing if the result would not contain the key to keep.
+# shellcheck disable=SC2016
+REMOTE_REMOVE='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r old; IFS= read -r keep; [ -n "$old" ] || exit 2; [ -n "$keep" ] || exit 2; [ -f "$f" ] || exit 2; t="$f.rotate.$$"; grep -vF -- "$old" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; grep -qF -- "$keep" "$t" || { rm -f "$t"; exit 3; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
+MARKER="ssh-unique-key-rotation-ok"
 
-UUID="$1"
-USER_NAME="$2"
+# Exit codes of one identity's rotation (subshell) — see run_one.
+RC_ROTATED=0; RC_FAILED=1; RC_PARTIAL=3; RC_SKIPPED=10; RC_PLANNED=11
 
-# --- Validate Paths ---
-UUID_PATH="$UUID_DIR/$UUID"
-if [ ! -d "$UUID_PATH" ]; then err "UUID path not found: $UUID_PATH"; fi
+# --- Options --------------------------------------------------------------
+MODE=""; HOST_ARG=""; UPGRADE=0; OLDER_THAN=""; DRY_RUN=0; JSON=0
+POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        -v|--version) show_version ;;
+        -V|--verbose) VERBOSE=1; shift ;;
+        --all) MODE="all"; shift ;;
+        --host) [ "$#" -ge 2 ] || usage 1; MODE="host"; HOST_ARG="$2"; shift 2 ;;
+        --upgrade) UPGRADE=1; shift ;;
+        --older-than) [ "$#" -ge 2 ] || usage 1; OLDER_THAN="$2"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --json) JSON=1; shift ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+if [ -n "$OLDER_THAN" ] && ! is_valid_days "$OLDER_THAN"; then
+    err "--older-than takes a whole number of days."
+fi
 
-USER_DIR="$UUID_PATH/$USER_NAME"
-if [ ! -d "$USER_DIR" ]; then err "User directory not found: $USER_DIR"; fi
+# --- Output ---------------------------------------------------------------
+json_str() {
+    local s="$1"
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    printf '%s' "$s"
+}
 
-OLD_KEY="$USER_DIR/identity"
-OLD_KEY_PUB="$OLD_KEY.pub"
+# emit_result STATUS TARGET FROM TO REASON
+emit_result() {
+    if [ "$JSON" -eq 1 ]; then
+        printf '{"target":"%s","status":"%s","from":"%s","to":"%s","reason":"%s"}\n' \
+            "$(json_str "$2")" "$(json_str "$1")" "$(json_str "$3")" \
+            "$(json_str "$4")" "$(json_str "$5")"
+    else
+        printf '%-8s %-40s %-10s -> %-10s %s\n' "$1" "$2" "$3" "$4" "$5"
+    fi
+}
 
-if [ ! -f "$OLD_KEY" ]; then err "Identity file not found: $OLD_KEY"; fi
+# --- Key inspection -------------------------------------------------------
+# key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
+key_info() {
+    local line type
+    line=$(ssh-keygen -l -f "$1" 2>/dev/null) || return 1
+    KI_BITS=${line%% *}
+    case "$KI_BITS" in ''|*[!0-9]*) return 1 ;; esac
+    KI_FP=$(printf '%s\n' "$line" | awk '{print $2}')
+    case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
+    type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
+    case "$type" in
+        ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
+        ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
+        RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
+                 if [ "$KI_BITS" -ge 3072 ]; then KI_RANK=20; else KI_RANK=10; fi ;;
+        DSA)     KI_FAMILY="dsa";     KI_RANK=0;  KI_LABEL="dsa-$KI_BITS" ;;
+        *-SK)    KI_FAMILY="sk";      KI_RANK=-1; KI_LABEL="hardware" ;;
+        *)       KI_FAMILY="unknown"; KI_RANK=-1; KI_LABEL="unknown" ;;
+    esac
+    return 0
+}
 
-# Resolve Hostname from UUID aliases
-# We need a valid hostname to connect to.
-# Check aliases in identities (not easily avail here).
-# Check HOST_DIR symlinks pointing to this UUID.
-TARGET_HOST=""
-if [ -d "$HOST_DIR" ]; then
-    for host in "$HOST_DIR"/*; do
-        if [ -L "$host" ]; then
-            TARGET=$(readlink "$host")
-            TARGET_ABS=$(cd "$HOST_DIR" && readlink -f "$host")
-            if [ "$(basename "$TARGET_ABS")" == "$UUID" ]; then
-                TARGET_HOST=$(basename "$host")
-                break
-            fi
+# Strength of a key this script would generate, by family. The single table
+# that defines "stronger": extend here when OpenSSH gains new key types.
+new_key_rank() {
+    case "$1" in ed25519) echo 40 ;; ecdsa) echo 30 ;; rsa) echo 20 ;; *) echo -1 ;; esac
+}
+new_key_label() {
+    case "$1" in rsa) echo "rsa-4096" ;; ecdsa) echo "ecdsa-256" ;; *) echo "$1" ;; esac
+}
+
+# "<type> <base64>" of a public key file — the exact string matched remotely.
+pub_blob() { awk 'NR==1 {print $1" "$2}' "$1"; }
+
+# --- Store lookups --------------------------------------------------------
+uuid_for_host() {
+    local link="$HOST_DIR/$1" uuid
+    [ -L "$link" ] || return 1
+    uuid=$(basename "$(readlink "$link")")
+    is_valid_uuid "$uuid" || return 1
+    [ -d "$UUID_DIR/$uuid" ] || return 1
+    printf '%s\n' "$uuid"
+}
+
+alias_for_uuid() {
+    local link host
+    for link in "$HOST_DIR"/*; do
+        [ -L "$link" ] || continue
+        [ "$(basename "$(readlink "$link")")" = "$1" ] || continue
+        host=$(basename "$link")
+        is_valid_hostname "$host" || continue
+        printf '%s\n' "$host"
+        return 0
+    done
+    return 1
+}
+
+users_for_uuid() {
+    local dir name
+    for dir in "$UUID_DIR/$1"/*/; do
+        [ -d "$dir" ] || continue
+        name=$(basename "$dir")
+        is_valid_user "$name" || continue
+        printf '%s\n' "$name"
+    done
+}
+
+# --- One identity ---------------------------------------------------------
+# Runs in a subshell (see run_one); finish() emits the result and exits.
+finish() {
+    EMITTED=1
+    emit_result "$1" "$TARGET" "$FROM" "$TO" "$2"
+    case "$1" in
+        rotated) exit "$RC_ROTATED" ;;
+        partial) exit "$RC_PARTIAL" ;;
+        skipped) exit "$RC_SKIPPED" ;;
+        planned) exit "$RC_PLANNED" ;;
+        *)       exit "$RC_FAILED" ;;
+    esac
+}
+
+cleanup_one() {
+    [ -n "$WORK_DIR" ] && rm -rf "$WORK_DIR"
+    [ "$LOCK_HELD" -eq 1 ] && rm -rf "$LOCK_DIR"
+    if [ "$EMITTED" -eq 0 ]; then
+        emit_result failed "$TARGET" "$FROM" "$TO" "internal error"
+    fi
+}
+
+discard_next() { rm -f "$NEXT.pub"; rm -f "$NEXT"; }
+
+acquire_lock() {
+    local pid
+    if mkdir "$LOCK_DIR" 2>/dev/null; then
+        echo "$$" > "$LOCK_DIR/pid"; LOCK_HELD=1; return 0
+    fi
+    pid=$(cat "$LOCK_DIR/pid" 2>/dev/null)
+    case "$pid" in ''|*[!0-9]*) pid="" ;; esac
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then return 1; fi
+    # Stale lock from a dead process: reclaim.
+    rm -rf "$LOCK_DIR"
+    mkdir "$LOCK_DIR" 2>/dev/null || return 1
+    echo "$$" > "$LOCK_DIR/pid"; LOCK_HELD=1; return 0
+}
+
+# login_ok KEYFILE PUBFILE — true only if a login succeeds AND the server
+# accepted exactly this key. ssh may also offer other identities from the
+# user's config (including the old key), so a zero exit alone proves
+# nothing; the accepted key's fingerprint must match. Parsing is fail-closed.
+login_ok() {
+    local fp out
+    key_info "$2" || return 1
+    fp="$KI_FP"
+    out=$(ssh -v "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "echo $MARKER" \
+        2>"$WORK_DIR/verify.err" </dev/null) || return 1
+    printf '%s\n' "$out" | grep -qxF -- "$MARKER" || return 1
+    awk -v fp="$fp" '/Server accepts key:/ { for (i = 1; i <= NF; i++) if ($i == fp) ok = 1 }
+        END { exit !ok }' "$WORK_DIR/verify.err" || return 1
+    return 0
+}
+
+# remote_add AUTH_KEY PUBFILE
+remote_add() {
+    ssh "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_ADD'" \
+        < "$2" >/dev/null
+}
+
+# remote_remove AUTH_KEY REMOVE_BLOB KEEP_BLOB
+remote_remove() {
+    printf '%s\n%s\n' "$2" "$3" |
+        ssh "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_REMOVE'" >/dev/null
+}
+
+# Remove the old key remotely (authenticating with the new one), then swap
+# the new key into place. Private key first, then public: a crash between
+# the two renames is recognised and completed on the next run.
+retire_old_and_swap() {
+    local old_blob new_blob old_fp status="rotated" note
+    old_blob=$(pub_blob "$KEY.pub"); new_blob=$(pub_blob "$NEXT.pub")
+    old_fp="$CUR_FP"
+    note="old $old_fp removed from host"
+    info "[$TARGET] Removing old key from host..."
+    if ! remote_remove "$NEXT" "$old_blob" "$new_blob"; then
+        status="partial"
+        note="new key active, but old key $old_fp is STILL AUTHORIZED on the host; remove it by hand"
+        warn "[$TARGET] $note"
+    fi
+    mv -f "$NEXT" "$KEY" || finish failed "local swap failed; working new key is at identity.next"
+    mv -f "$NEXT.pub" "$KEY.pub" || finish failed "local swap incomplete; rerun to finish"
+    chmod 600 "$KEY"; chmod 644 "$KEY.pub"
+    log_event "rotate-key" "$TARGET" "$FROM -> $TO; $note"
+    finish "$status" "$note"
+}
+
+rotate_one() {
+    local UUID="$1" USER_NAME="$2" HOST="$3"
+    local UUID_PATH="$UUID_DIR/$UUID" USER_DIR="$UUID_DIR/$UUID/$USER_NAME"
+    TARGET="$USER_NAME@$HOST"; FROM="-"; TO="-"
+    KEY="$USER_DIR/identity"; NEXT="$USER_DIR/identity.next"
+    LOCK_DIR="$USER_DIR/.rotate.lock"; LOCK_HELD=0; WORK_DIR=""; EMITTED=0
+    trap cleanup_one EXIT
+
+    [ -d "$USER_DIR" ] || finish failed "no such identity"
+    if [ -L "$KEY" ]; then finish skipped "template-linked identity"; fi
+    [ -f "$KEY" ] || finish failed "identity file missing"
+
+    # A crash between the two renames of a swap leaves identity.next.pub
+    # behind. Complete it only if that public key matches the private key.
+    if [ ! -e "$NEXT" ] && [ -f "$NEXT.pub" ] && [ "$DRY_RUN" -eq 0 ]; then
+        if [ "$(ssh-keygen -y -f "$KEY" 2>/dev/null | awk '{print $1" "$2}')" = "$(pub_blob "$NEXT.pub")" ]; then
+            mv -f "$NEXT.pub" "$KEY.pub" && chmod 644 "$KEY.pub"
+            info "[$TARGET] Completed an interrupted key swap."
+        else
+            rm -f "$NEXT.pub"
+        fi
+    fi
+
+    [ -f "$KEY.pub" ] || finish failed "public key file missing"
+    key_info "$KEY.pub" || finish failed "cannot read public key"
+    FROM="$KI_LABEL"
+    local CUR_FAMILY="$KI_FAMILY" CUR_RANK="$KI_RANK"
+    CUR_FP="$KI_FP"
+    case "$CUR_FAMILY" in
+        sk) finish skipped "hardware-backed key" ;;
+        unknown) finish skipped "unrecognised key type" ;;
+    esac
+
+    local RESUME=0
+    [ -f "$NEXT" ] && [ -f "$NEXT.pub" ] && RESUME=1
+    if [ "$RESUME" -eq 0 ] && [ -n "$OLDER_THAN" ]; then
+        if [ -z "$(find "$KEY" -mtime +"$OLDER_THAN" 2>/dev/null)" ]; then
+            finish skipped "key is not older than $OLDER_THAN days"
+        fi
+    fi
+
+    # --- Pin every connection to the stored host keys ---
+    local KNOWN="$UUID_PATH/known_host_keys"
+    [ -s "$KNOWN" ] || finish failed "stored host keys missing"
+    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sshuk-rotate.XXXXXX") || finish failed "cannot create work dir"
+    awk -v h="$HOST" 'NF >= 3 {print h" "$2" "$3}' "$KNOWN" > "$WORK_DIR/pin"
+    SSH_BASE=(
+        -o "UserKnownHostsFile=$WORK_DIR/pin" -o "GlobalKnownHostsFile=/dev/null"
+        -o "StrictHostKeyChecking=yes" -o "HostKeyAlias=$HOST"
+        -o "UpdateHostKeys=no" -o "BatchMode=yes" -o "IdentitiesOnly=yes"
+        -o "ControlMaster=no" -o "ControlPath=none" -o "ForwardAgent=no"
+        -o "ConnectTimeout=10"
+    )
+    if ssh -o KnownHostsCommand=none -G localhost >/dev/null 2>&1; then
+        SSH_BASE+=(-o "KnownHostsCommand=none")
+    fi
+
+    # --- Capability probe (a hint; untrusted text, only pattern-matched) ---
+    local PROBE ALGS SUPPORTED="" t
+    PROBE=$(ssh -v "${SSH_BASE[@]}" -o PreferredAuthentications=none -- "$TARGET" true 2>&1 </dev/null)
+    case "$PROBE" in
+        *"Host key verification failed"*|*"HOST IDENTIFICATION HAS CHANGED"*)
+            finish failed "HOST KEY MISMATCH against stored keys (possible MITM); nothing changed" ;;
+    esac
+    ALGS=$(printf '%s\n' "$PROBE" | sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' | head -1)
+    if [ -n "$ALGS" ]; then
+        case ",$ALGS," in *,ssh-ed25519,*) SUPPORTED="$SUPPORTED ed25519" ;; esac
+        case ",$ALGS," in *,ecdsa-sha2-nistp*) SUPPORTED="$SUPPORTED ecdsa" ;; esac
+        case ",$ALGS," in *,rsa-sha2-512,*|*,rsa-sha2-256,*) SUPPORTED="$SUPPORTED rsa" ;; esac
+    else
+        case "$PROBE" in
+            *"Authentications that can continue"*|*"Permission denied"*) ;;
+            *) finish failed "host unreachable; nothing changed" ;;
+        esac
+        # Old server without the extension: fall back to host-key types,
+        # the same heuristic ssh-new uses.
+        grep -q ' ssh-ed25519 ' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED ed25519"
+        grep -q ' ecdsa-sha2-' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED ecdsa"
+        grep -q ' ssh-rsa ' "$WORK_DIR/pin" && SUPPORTED="$SUPPORTED rsa"
+    fi
+    debug "[$TARGET] host accepts:$SUPPORTED"
+
+    # Candidates, strongest first. Never weaker than the current key; with
+    # --upgrade, strictly stronger. The current family is the last resort
+    # because it demonstrably works today.
+    local CANDIDATES="" r
+    case "$CUR_FAMILY" in ed25519|ecdsa|rsa)
+        case " $SUPPORTED " in *" $CUR_FAMILY "*) ;; *) SUPPORTED="$SUPPORTED $CUR_FAMILY" ;; esac ;;
+    esac
+    for t in $SUPPORTED; do
+        r=$(new_key_rank "$t")
+        if [ "$UPGRADE" -eq 1 ]; then
+            [ "$r" -gt "$CUR_RANK" ] && CANDIDATES="$CANDIDATES $t"
+        else
+            [ "$r" -ge "$CUR_RANK" ] && CANDIDATES="$CANDIDATES $t"
         fi
     done
+
+    if [ "$RESUME" -eq 0 ] && [ -z "$CANDIDATES" ]; then
+        if [ "$UPGRADE" -eq 1 ]; then
+            finish skipped "already the strongest type the host accepts"
+        fi
+        finish failed "no usable key type found for host"
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        if [ "$RESUME" -eq 1 ]; then finish planned "would resume an interrupted rotation"; fi
+        # shellcheck disable=SC2086
+        set -- $CANDIDATES
+        TO=$(new_key_label "$1")
+        if [ "$(new_key_rank "$1")" -gt "$CUR_RANK" ]; then
+            finish planned "would upgrade"
+        fi
+        finish planned "would rotate (same strength)"
+    fi
+
+    acquire_lock || finish failed "another rotation of this identity is running"
+
+    # --- Resume an interrupted rotation ---
+    if [ "$RESUME" -eq 1 ]; then
+        info "[$TARGET] Found an interrupted rotation; checking which key the host accepts..."
+        if login_ok "$NEXT" "$NEXT.pub"; then
+            key_info "$NEXT.pub"; TO="$KI_LABEL"
+            retire_old_and_swap
+        elif login_ok "$KEY" "$KEY.pub"; then
+            info "[$TARGET] New key was never activated; discarding it and starting over."
+            discard_next
+            [ -n "$CANDIDATES" ] || finish skipped "interrupted rotation rolled back; nothing further to do"
+        else
+            finish failed "interrupted rotation: neither identity nor identity.next can log in; both kept"
+        fi
+    fi
+
+    # --- Generate, install, prove, retire ---
+    local COMMENT OLD_BLOB
+    COMMENT=$(awk 'NR==1 {$1=""; $2=""; sub(/^ +/, ""); print}' "$KEY.pub")
+    is_valid_key_comment "$COMMENT" || COMMENT="$TARGET"
+    OLD_BLOB=$(pub_blob "$KEY.pub")
+
+    info "[$TARGET] Checking the current key still logs in..."
+    login_ok "$KEY" "$KEY.pub" || finish failed "current key cannot log in; nothing changed"
+
+    for t in $CANDIDATES; do
+        TO=$(new_key_label "$t")
+        info "[$TARGET] Generating $TO key..."
+        discard_next
+        if [ "$t" = "rsa" ]; then
+            ssh-keygen -q -t rsa -b 4096 -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
+        else
+            ssh-keygen -q -t "$t" -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
+        fi
+        if [ ! -f "$NEXT" ] || [ ! -f "$NEXT.pub" ]; then
+            discard_next; finish failed "ssh-keygen failed; nothing changed"
+        fi
+
+        info "[$TARGET] Installing new key on host..."
+        if ! remote_add "$KEY" "$NEXT.pub"; then
+            discard_next; finish failed "could not install new key on host; nothing changed"
+        fi
+
+        info "[$TARGET] Verifying login with the new key..."
+        if login_ok "$NEXT" "$NEXT.pub"; then
+            retire_old_and_swap
+        fi
+
+        warn "[$TARGET] Host did not accept the $TO key; rolling it back."
+        if ! remote_remove "$KEY" "$(pub_blob "$NEXT.pub")" "$OLD_BLOB"; then
+            key_info "$NEXT.pub"
+            discard_next
+            finish failed "$TO key rejected and could not be removed from host ($KI_FP); old key unchanged"
+        fi
+        discard_next
+    done
+    TO="-"
+    finish failed "host accepted none of the candidate key types; old key unchanged"
+}
+
+# --- Driver ---------------------------------------------------------------
+N_ROTATED=0; N_PARTIAL=0; N_SKIPPED=0; N_PLANNED=0; N_FAILED=0
+
+run_one() {
+    local rc=0
+    ( rotate_one "$@" ) || rc=$?
+    case "$rc" in
+        "$RC_ROTATED") N_ROTATED=$((N_ROTATED + 1)) ;;
+        "$RC_PARTIAL") N_PARTIAL=$((N_PARTIAL + 1)) ;;
+        "$RC_SKIPPED") N_SKIPPED=$((N_SKIPPED + 1)) ;;
+        "$RC_PLANNED") N_PLANNED=$((N_PLANNED + 1)) ;;
+        *)             N_FAILED=$((N_FAILED + 1)) ;;
+    esac
+}
+
+run_uuid() {
+    local uuid="$1" host="$2" user
+    for user in $(users_for_uuid "$uuid"); do
+        run_one "$uuid" "$user" "$host"
+    done
+}
+
+[ -d "$UUID_DIR" ] || err "No identities found ($UUID_DIR does not exist)."
+
+case "$MODE" in
+    all)
+        [ "${#POSITIONAL[@]}" -eq 0 ] || usage 1
+        for dir in "$UUID_DIR"/*/; do
+            [ -d "$dir" ] || continue
+            uuid=$(basename "$dir")
+            is_valid_uuid "$uuid" || continue
+            if host=$(alias_for_uuid "$uuid"); then
+                run_uuid "$uuid" "$host"
+            else
+                warn "No hostname alias for identity ${uuid:0:8}; skipping."
+                N_FAILED=$((N_FAILED + 1))
+            fi
+        done
+        ;;
+    host)
+        [ "${#POSITIONAL[@]}" -eq 0 ] || usage 1
+        HOST_ARG=$(validate_hostname "$HOST_ARG") || exit 1
+        uuid=$(uuid_for_host "$HOST_ARG") || err "Unknown host: $HOST_ARG"
+        run_uuid "$uuid" "$HOST_ARG"
+        ;;
+    *)
+        case "${#POSITIONAL[@]}" in
+            1)
+                arg=$(validate_user_host "${POSITIONAL[0]}") || exit 1
+                user=${arg%@*}; host=${arg#*@}
+                uuid=$(uuid_for_host "$host") || err "Unknown host: $host"
+                ;;
+            2)
+                uuid=$(validate_uuid "${POSITIONAL[0]}") || exit 1
+                user=$(validate_user "${POSITIONAL[1]}") || exit 1
+                [ -d "$UUID_DIR/$uuid" ] || err "Unknown identity UUID."
+                host=$(alias_for_uuid "$uuid") || err "No hostname alias for this identity."
+                ;;
+            *) usage 1 ;;
+        esac
+        run_one "$uuid" "$user" "$host"
+        ;;
+esac
+
+OK=true
+[ "$N_FAILED" -eq 0 ] && [ "$N_PARTIAL" -eq 0 ] || OK=false
+if [ "$JSON" -eq 1 ]; then
+    printf '{"ok":%s,"rotated":%d,"partial":%d,"skipped":%d,"planned":%d,"failed":%d}\n' \
+        "$OK" "$N_ROTATED" "$N_PARTIAL" "$N_SKIPPED" "$N_PLANNED" "$N_FAILED"
+else
+    echo "Summary: $N_ROTATED rotated, $N_PARTIAL partial, $N_SKIPPED skipped, $N_PLANNED planned, $N_FAILED failed." >&2
 fi
-
-if [ -z "$TARGET_HOST" ]; then
-    # Fallback: Is UUID actually an IP/Host? No, it's a hash.
-    # We might fail if no alias.
-    err "Could not resolve hostname for UUID $UUID"
-fi
-
-info "Rotating key for user '$USER_NAME' on host '$TARGET_HOST' (UUID: $UUID)..."
-
-# --- Pin all connections to the stored host keys ---
-# The hostname column in known_host_keys holds the last-provisioned alias,
-# which may differ from the by-host alias we resolved; rewrite it so the
-# pinned lookup matches the name we connect to.
-KNOWN_KEYS="$UUID_PATH/known_host_keys"
-if [ ! -f "$KNOWN_KEYS" ]; then err "Stored host keys not found: $KNOWN_KEYS"; fi
-PIN_FILE=$(mktemp)
-awk -v h="$TARGET_HOST" '{$1=h; print}' "$KNOWN_KEYS" > "$PIN_FILE"
-PIN_OPTS=(-o "UserKnownHostsFile=$PIN_FILE" -o "StrictHostKeyChecking=yes")
-
-# --- 1. Generate New Key ---
-info "Generating new key..."
-NEW_KEY_TEMP=$(mktemp)
-NEW_KEY_PUB_TEMP="${NEW_KEY_TEMP}.pub"
-trap 'rm -f "$NEW_KEY_TEMP" "$NEW_KEY_PUB_TEMP" "$PIN_FILE"' EXIT
-
-# Detect type from old key or default to ed25519
-# We'll just use ed25519 for rotation unless legacy flag passed?
-# For now: standardize on ed25519
-ssh-keygen -t ed25519 -f "$NEW_KEY_TEMP" -N "" -C "$USER_NAME@$TARGET_HOST-rotated-$(date +%Y%m%d)" >/dev/null
-
-# --- 2. Install New Key ---
-info "Installing new key to remote host..."
-# Use the OLD key to install the NEW key
-export SSH_ASKPASS_REQUIRE=force # Ensure no prompt
-if ! ssh-copy-id -i "$NEW_KEY_PUB_TEMP" -o IdentityFile="$OLD_KEY" "${PIN_OPTS[@]}" "$USER_NAME@$TARGET_HOST"; then
-    err "Failed to install new key on remote host."
-fi
-
-# --- 3. Test New Key ---
-info "Verifying new key connection..."
-if ! ssh -i "$NEW_KEY_TEMP" -o IdentitiesOnly=yes "${PIN_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=10 "$USER_NAME@$TARGET_HOST" "echo Connection Verified"; then
-    err "New key validation failed! Aborting rotation."
-fi
-
-# --- 4. Remove Old Key from Remote ---
-info "Removing old key from remote host..."
-OLD_PUB_CONTENT=$(cat "$OLD_KEY_PUB" | awk '{print $2}')
-# We generally match by the blobs.
-# We run sed on authorized_keys.
-# Be careful with quoting.
-# Escape slashes in blob just in case (base64 standard chars usually fine in sed, but / is possible?)
-# Base64 is A-Za-z0-9+/=
-# We should escape / 
-SAFE_BLOB=$(echo "$OLD_PUB_CONTENT" | sed 's/\//\\\//g')
-
-CMD="sed -i.bak '/$SAFE_BLOB/d' ~/.ssh/authorized_keys && rm -f ~/.ssh/authorized_keys.bak"
-if ! ssh -i "$NEW_KEY_TEMP" -o IdentitiesOnly=yes "${PIN_OPTS[@]}" "$USER_NAME@$TARGET_HOST" "$CMD"; then
-    warn "Failed to remove old key from remote host. It might remain authorize but local key will be replaced."
-fi
-
-# --- 5. Swap Local Keys ---
-info "Swapping local keys..."
-mv "$NEW_KEY_TEMP" "$OLD_KEY"
-mv "$NEW_KEY_PUB_TEMP" "$OLD_KEY_PUB"
-chmod 600 "$OLD_KEY"
-chmod 644 "$OLD_KEY_PUB"
-
-# Update Known Host Keys locally?
-# No, rotating USER key doesn't affect HOST keys.
-
-log_event "rotate-key" "$USER_NAME@$TARGET_HOST" "Rotated to new ED25519 key"
-info "Rotation complete!"
-exit 0
+[ "$OK" = true ]

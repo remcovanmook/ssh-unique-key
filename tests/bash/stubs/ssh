@@ -1,0 +1,78 @@
+#!/bin/bash
+# Test double for ssh(1), used by tests/bash/test_rotate.sh. It models just
+# enough of a remote host to exercise ssh-user-rotate's safety logic with no
+# network: host-key pinning, public-key auth against a fake authorized_keys,
+# the server-sig-algs hint, and "remote" command execution in a fake $HOME.
+#
+# State lives in $FAKE_REMOTE:
+#   hostkey          "<type> <base64>" the host presents
+#   home/            the remote user's home (authorized_keys lives here)
+#   sigalgs          optional: advertised server-sig-algs list
+#   reject_types     optional: ssh-keygen type names the host refuses (one per line)
+#   accept_only_fp   optional: the only key fingerprint the host will accept
+#   fail_cmd         optional: a remote command containing this text fails
+#   extra_identity   optional: a key ssh also offers (models an IdentityFile
+#                    from the user's config, e.g. the old key)
+#   log              every invocation's argv, one line each
+set -u
+: "${FAKE_REMOTE:?}"
+echo "$*" >> "$FAKE_REMOTE/log"
+
+VERBOSE=0; PIN=""; NOAUTH=0; IDENTITIES=(); DEST=""; CMD=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -v) VERBOSE=1; shift ;;
+        -G) exit 0 ;;
+        -i) IDENTITIES+=("$2"); shift 2 ;;
+        -o)
+            case "$2" in
+                UserKnownHostsFile=*) PIN="${2#*=}" ;;
+                PreferredAuthentications=none) NOAUTH=1 ;;
+            esac
+            shift 2 ;;
+        --) shift; DEST="$1"; shift; CMD="$*"; break ;;
+        *) echo "stub ssh: unexpected argument $1" >&2; exit 64 ;;
+    esac
+done
+
+if [ -z "$PIN" ] || ! grep -qF -- " $(cat "$FAKE_REMOTE/hostkey")" "$PIN"; then
+    echo "Host key verification failed." >&2
+    exit 255
+fi
+
+if [ "$VERBOSE" -eq 1 ] && [ -f "$FAKE_REMOTE/sigalgs" ]; then
+    echo "debug1: kex_input_ext_info: server-sig-algs=<$(cat "$FAKE_REMOTE/sigalgs")>" >&2
+fi
+if [ "$NOAUTH" -eq 1 ]; then
+    echo "debug1: Authentications that can continue: publickey" >&2
+    echo "$DEST: Permission denied (publickey)." >&2
+    exit 255
+fi
+
+[ -f "$FAKE_REMOTE/extra_identity" ] && IDENTITIES+=("$(cat "$FAKE_REMOTE/extra_identity")")
+
+AUTH_KEYS="$FAKE_REMOTE/home/.ssh/authorized_keys"
+for id in ${IDENTITIES[@]+"${IDENTITIES[@]}"}; do
+    [ -f "$id" ] || continue
+    blob=$(ssh-keygen -y -f "$id" 2>/dev/null | awk '{print $1" "$2}')
+    [ -n "$blob" ] || continue
+    line=$(ssh-keygen -y -f "$id" | ssh-keygen -l -f /dev/stdin)
+    fp=$(echo "$line" | awk '{print $2}')
+    type=$(echo "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
+    if [ -f "$FAKE_REMOTE/reject_types" ] && grep -qxF -- "$type" "$FAKE_REMOTE/reject_types"; then
+        continue
+    fi
+    if [ -f "$FAKE_REMOTE/accept_only_fp" ] && [ "$fp" != "$(cat "$FAKE_REMOTE/accept_only_fp")" ]; then
+        continue
+    fi
+    grep -qF -- "$blob" "$AUTH_KEYS" 2>/dev/null || continue
+    [ "$VERBOSE" -eq 1 ] && echo "debug1: Server accepts key: $id $type $fp explicit" >&2
+    if [ -f "$FAKE_REMOTE/fail_cmd" ] && [[ "$CMD" == *"$(cat "$FAKE_REMOTE/fail_cmd")"* ]]; then
+        echo "stub ssh: injected remote failure" >&2
+        exit 255
+    fi
+    HOME="$FAKE_REMOTE/home" sh -c "$CMD"
+    exit $?
+done
+echo "$DEST: Permission denied (publickey)." >&2
+exit 255
