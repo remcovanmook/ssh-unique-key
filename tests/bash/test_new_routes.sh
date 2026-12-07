@@ -1,0 +1,142 @@
+#!/bin/bash
+# ssh-new end to end against real throwaway sshd servers: a host on a
+# non-default port, and a host reachable only through a jump host. Checks the
+# scan follows ssh's own route, the stored keys are the target's (not the
+# jump host's), the unique key is installed and used, and the next plain
+# `ssh` is pinned. Skips when no sshd can be started as the current user.
+#
+# SAFETY: the servers run as the current user on this machine, and ssh-copy-id
+# writes to the remote account's ~/.ssh/authorized_keys. Each server therefore
+# gets a sandbox HOME (sshd SetEnv) and the test refuses to run unless a login
+# confirms the server really reports that sandbox home. Without that guard the
+# test would add keys to the real ~/.ssh/authorized_keys (it did, once).
+set -u
+REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+REAL_HOME="$HOME"; REAL_PATH="$PATH"; ME=$(id -un)
+SSHD=""
+for c in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /opt/homebrew/sbin/sshd /usr/local/sbin/sshd; do
+    if [ -n "$c" ] && [ -x "$c" ]; then SSHD="$c"; break; fi
+done
+[ -n "$SSHD" ] || { echo "  [SKIP] no sshd binary found"; exit 0; }
+S=$(mktemp -d /tmp/sshuk-r.XXXXXX)
+trap 'for p in "$S"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done; rm -rf "$S"' EXIT
+unset SSH_AUTH_SOCK
+
+rc=0; CASE=""
+fail() { echo "  FAIL [$CASE] $*" >&2; rc=1; }
+check() { local what="$1"; shift; "$@" >/dev/null 2>&1 || fail "$what"; }
+refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; fi; }
+
+export HOME="$S/home"; mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+export PATH="$HOME/bin:$REAL_PATH"
+K="$HOME/.ssh/unique_keys"
+"$REPO_ROOT/install.sh" >"$S/install.out" 2>&1 || { echo "  FAIL install"; cat "$S/install.out"; exit 1; }
+grep -q KnownHostsCommand "$HOME/.ssh/config" || { echo "  [SKIP] ssh without KnownHostsCommand"; exit 0; }
+ssh-keygen -q -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"      # the user's ordinary key
+fp() { ssh-keygen -l -f "$1" | awk '{print $2}'; }
+
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+start_sshd() { # NAME — accepts the user's ordinary key (as a fresh server would accept a password)
+    local n="$1" port extra; port=$(free_port)
+    ssh-keygen -q -t ed25519 -N "" -f "$S/hk_$n"
+    mkdir -p -m 700 "$S/remote_$n/.ssh"
+    cp "$HOME/.ssh/id_ed25519.pub" "$S/remote_$n/.ssh/authorized_keys"; chmod 600 "$S/remote_$n/.ssh/authorized_keys"
+    ln -s "$S/remote_$n/.ssh/authorized_keys" "$S/auth_$n"
+    for extra in "PerSourcePenalties no" ""; do
+        cat > "$S/sshd_$n.conf" <<EOF
+Port $port
+ListenAddress 127.0.0.1
+HostKey $S/hk_$n
+PidFile $S/$n.pid
+AuthorizedKeysFile $S/remote_$n/.ssh/authorized_keys
+SetEnv HOME=$S/remote_$n
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UsePAM no
+StrictModes no
+LogLevel VERBOSE
+$extra
+EOF
+        "$SSHD" -f "$S/sshd_$n.conf" -E "$S/sshd_$n.log" 2>/dev/null; sleep 0.5
+        [ -f "$S/$n.pid" ] && break
+    done
+    [ -f "$S/$n.pid" ] || return 1
+    eval "PORT_$n=$port"
+}
+start_sshd J || { echo "  [SKIP] cannot start sshd as $ME"; exit 0; }
+start_sshd T; start_sshd D
+
+# The guard: every server must put remote sessions in its sandbox home.
+for n in J T D; do
+    eval "p=\$PORT_$n"
+    h=$(ssh -F /dev/null -p "$p" -i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none \
+        -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o BatchMode=yes -o LogLevel=ERROR \
+        "$ME@127.0.0.1" 'cd; pwd -P' 2>/dev/null </dev/null)
+    if [ "$h" != "$(cd "$S/remote_$n" && pwd -P)" ]; then
+        echo "  [SKIP] test sshd does not honour a sandbox HOME (got '$h'); refusing to let ssh-copy-id touch the real ~/.ssh"
+        exit 0
+    fi
+done
+
+cat >> "$HOME/.ssh/config" <<EOF
+
+Host jump.test
+    HostName 127.0.0.1
+    Port $PORT_J
+Host target.test
+    HostName 127.0.0.1
+    Port $PORT_T
+    ProxyJump jump.test
+Host direct.test
+    HostName 127.0.0.1
+    Port $PORT_D
+Host *.test
+    UserKnownHostsFile $HOME/.ssh/known_hosts
+EOF
+# The user already trusts the jump host the ordinary way.
+echo "[127.0.0.1]:$PORT_J $(awk '{print $1" "$2}' "$S/hk_J.pub")" > "$HOME/.ssh/known_hosts"
+
+newstore() { # NAME -> the host directory ssh-new created for NAME
+    cd "$K/by-host/$1" 2>/dev/null && pwd -P
+}
+
+for pair in "direct.test D" "target.test T"; do
+    set -- $pair; NAME=$1; SRV=$2
+    CASE="ssh-new $NAME"
+    out=$(ssh-new "$ME@$NAME" 2>&1 </dev/null); st=$?
+    check "exit 0" [ "$st" -eq 0 ]
+    [ "$st" -eq 0 ] || printf '%s\n' "$out" | tail -5 | sed 's/^/      /' >&2
+    D=$(newstore "$NAME")
+    check "host provisioned" [ -n "$D" ] && [ -f "$D/$ME/identity" ]
+    check "stored key is the target's own" grep -qF "$(awk '{print $2}' "$S/hk_$SRV.pub")" "$D/known_host_keys"
+    refute "stored the jump host's key" grep -qF "$(awk '{print $2}' "$S/hk_J.pub")" "$D/known_host_keys"
+    check "unique key installed on the target" grep -qF "$(awk '{print $2}' "$D/$ME/identity.pub")" "$S/auth_$SRV"
+    mark=$(wc -l < "$S/sshd_$SRV.log")
+    out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@$NAME" 'echo LOGGED-IN' 2>&1 </dev/null)
+    check "plain ssh logs in afterwards" grep -q '^LOGGED-IN' <<<"$out"
+    sleep 0.3
+    check "with the unique key" grep -qF "$(fp "$D/$ME/identity.pub")" <<<"$(tail -n +"$((mark + 1))" "$S/sshd_$SRV.log")"
+    refute "the target was shown the ordinary key" grep -qF "$(fp "$HOME/.ssh/id_ed25519.pub")" <<<"$(tail -n +"$((mark + 1))" "$S/sshd_$SRV.log" | grep -i 'accepted\|offer\|key')"
+done
+
+CASE="ssh-new refuses a target that changed its key since provisioning"
+kill "$(cat "$S/T.pid")"; sleep 0.5; rm -f "$S/T.pid" "$S/hk_T" "$S/hk_T.pub"
+ssh-keygen -q -t ed25519 -N "" -f "$S/hk_T"
+"$SSHD" -f "$S/sshd_T.conf" -E "$S/sshd_T.log" 2>/dev/null; sleep 0.5
+out=$(ssh-new "$ME@target.test" 2>&1 </dev/null); st=$?
+check "exit non-zero" [ "$st" -ne 0 ]
+check "says the keys changed" grep -q "Host keys have changed" <<<"$out"
+check "points at ssh-rotate" grep -q "ssh-rotate target.test" <<<"$out"
+
+CASE="ssh-rotate accepts the new key through the jump host"
+out=$(ssh-rotate --expect "$(fp "$S/hk_T.pub")" target.test 2>&1 </dev/null); st=$?
+check "exit 0" [ "$st" -eq 0 ]
+check "scanned via the jump host" grep -q "via proxyjump jump.test" <<<"$out"
+out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@target.test" 'echo LOGGED-IN' 2>&1 </dev/null)
+check "logs in again" grep -q '^LOGGED-IN' <<<"$out"
+
+CASE="no scan files left behind"
+refute "scan or pin temp files" ls "$K"/tmp/scan.* "$K"/tmp/pin.*
+
+export HOME="$REAL_HOME" PATH="$REAL_PATH"
+exit "$rc"

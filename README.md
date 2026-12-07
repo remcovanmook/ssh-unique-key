@@ -77,7 +77,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 
 | Command | Description |
 | :--- | :--- |
-| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. |
+| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-rotate`). |
 | `ssh-del` | Remove keys for a user. Cleans up the host identity if no users remain. |
 | `ssh-conf` | Edit host-specific SSH options (Port, Forwarding, etc.). |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |

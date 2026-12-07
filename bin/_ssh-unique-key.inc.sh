@@ -221,11 +221,70 @@ get_best_key_type_from_scan_data() {
     echo "$TYPE"
 }
 
+# scan_host_keys NAME -> one "<type> <base64>" line per host key the server
+# presents, sorted; reached the way ssh reaches NAME (HostName, Port,
+# ProxyJump / ProxyCommand from the user's config). Exit 2 when NAME needs a
+# proxy and this ssh has no KnownHostsCommand (OpenSSH < 8.5).
+#
+# Direct hosts are scanned with ssh-keyscan. ssh-keyscan cannot follow a
+# jump host or proxy command, so for those ssh itself connects, once per key
+# type, and ssh-unique-key-conn records the key it is shown while verifying
+# (KnownHostsCommand). Verification is made to fail on purpose
+# (UserKnownHostsFile=/dev/null, StrictHostKeyChecking=yes), so nothing is
+# ever authenticated or trusted by these connections.
+scan_host_keys() {
+    local name="$1" g hn port proxy out alg helper
+    ssh_config_args
+    g=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -G -- "$name" 2>/dev/null </dev/null) || return 1
+    hn=$(printf '%s\n' "$g" | awk '$1 == "hostname" {print $2; exit}')
+    port=$(printf '%s\n' "$g" | awk '$1 == "port" {print $2; exit}')
+    proxy=$(printf '%s\n' "$g" | awk '($1 == "proxyjump" || $1 == "proxycommand") && $2 != "none" {print $1; exit}')
+    case "$port" in ''|*[!0-9]*) return 1 ;; esac
+    if [ -z "$proxy" ]; then
+        case "$hn" in ''|-*|*[!a-zA-Z0-9.:-]*) return 1 ;; esac
+        debug "Scanning $hn port $port with ssh-keyscan..."
+        ssh-keyscan -T 10 -p "$port" -- "$hn" 2>/dev/null |
+            awk '$1 !~ /^#/ && NF >= 3 && $3 ~ /^AAAA/ {print $2" "$3}' | sort -u
+        return 0
+    fi
+    ssh -o KnownHostsCommand=none -G sshuk-probe.invalid >/dev/null 2>&1 </dev/null || return 2
+    helper="$BASE_DIR/bin/ssh-unique-key-conn"
+    [ -x "$helper" ] || helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ssh-unique-key-conn"
+    [ -x "$helper" ] || return 1
+    mkdir -p -m 700 "$BASE_DIR/tmp" || return 1
+    out=$(mktemp "$BASE_DIR/tmp/scan.XXXXXX") || return 1
+    debug "Scanning $name through its $proxy..."
+    for alg in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512; do
+        SSHUK_CAPTURE="$out" ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} \
+            -o "KnownHostsCommand=\"$helper\" capture %I %t %K" \
+            -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o HostKeyAlgorithms="$alg" \
+            -o BatchMode=yes -o PreferredAuthentications=none -o ControlMaster=no \
+            -o ControlPath=none -o ConnectTimeout=10 -o LogLevel=QUIET \
+            -- "$name" true </dev/null >/dev/null 2>&1
+    done
+    sort -u "$out"
+    rm -f "$out"
+    return 0
+}
+
+# write_scan_pin FILE KEYS -> a known_hosts file pinning KEYS ("<type>
+# <base64>" lines) under the host pattern "*" (see write_host_pin), for
+# connections made before the host's own pin files exist.
+write_scan_pin() {
+    printf '%s\n' "$2" | awk 'NF == 2 {print "* "$1" "$2}' > "$1"
+}
+
+# check_key_auth_support USER@HOST PINFILE — does the server offer publickey
+# authentication? Asks it without authenticating, verified against PINFILE,
+# never prompting.
 check_key_auth_support() {
     local HOST="$1"
     debug "Checking publickey auth support for $HOST..."
     local OUTPUT
-    OUTPUT=$(ssh -o PreferredAuthentications=none -o ConnectTimeout=5 "$HOST" 2>&1 || true)
+    OUTPUT=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -o PreferredAuthentications=none -o ConnectTimeout=10 -o BatchMode=yes \
+        -o UserKnownHostsFile="$2" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
+        -o ControlMaster=no -o ControlPath=none -- "$HOST" true 2>&1 </dev/null || true)
     if echo "$OUTPUT" | grep -q "publickey"; then
         debug "Host supports publickey auth."
         return 0

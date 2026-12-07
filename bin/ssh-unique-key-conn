@@ -158,5 +158,20 @@ known)
     fi
     exit 0
     ;;
+
+capture)
+    # Used only by scan_host_keys (ssh-new, ssh-rotate) to read a host key
+    # through a jump host: record the key ssh is shown, vouch for nothing.
+    reason="${2:-}"; type="${3:-}"; key="${4:-}"; out="${SSHUK_CAPTURE:-}"
+    [ "$reason" = "HOSTNAME" ] || exit 0
+    is_type "$type" && is_b64 "$key" || exit 0
+    case "$key" in AAAA*) ;; *) exit 0 ;; esac
+    case "$type" in rsa-sha2-256|rsa-sha2-512) type="ssh-rsa" ;; esac
+    # Only into a scan file the caller created inside the store.
+    case "$out" in "$K"/tmp/scan.*) ;; *) exit 0 ;; esac
+    [ -f "$out" ] && [ ! -L "$out" ] || exit 0
+    printf '%s %s\n' "$type" "$key" >> "$out"
+    exit 0
+    ;;
 esac
 exit 0
