@@ -342,6 +342,11 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > notes logins below the top; the web UI colours keys by strength; and
 > `ssh-new` moves a new login to the hybrid through `ssh-user-rotate` when
 > the server offers it. Columns fit the longer type name (#22).
+> **Re-ranked to OpenSSH's order (2026-12-07):** upstream moved ECDSA P-384
+> above Ed25519 (default key type and signature preference, 3–4 Dec 2026),
+> so the ladder ranks ECDSA by curve: hybrid 50 > P-384 45 > Ed25519 40 >
+> P-256 30 > P-521 28. The host UUID's key choice is identity, not strength,
+> and is unchanged.
 
 ---
 

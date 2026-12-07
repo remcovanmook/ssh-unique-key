@@ -37,12 +37,15 @@ One key per host is the default, but some hosts do belong together. `ssh-templat
 
 ### 3. Move to stronger keys, one host at a time
 
-With one key for everything, every server is stuck with the newest algorithm your oldest server accepts. Because each host has its own key here, each one can move up on its own. `ssh-user-rotate` uses the strongest key type each server accepts, ranked strongest first:
+With one key for everything, every server is stuck with the newest algorithm your oldest server accepts. Because each host has its own key here, each one can move up on its own. `ssh-user-rotate` uses the strongest key type each server accepts. The ranking follows OpenSSH's own signature-algorithm preference, which changed in December 2026: ECDSA P-384 now ranks above Ed25519, and P-384 is the new default for `ssh-keygen`. Strongest first:
 
 1. the post-quantum hybrid `ssh-mldsa44-ed25519`, where both your OpenSSH and the server support it
-2. Ed25519
-3. ECDSA
-4. RSA (3072 bits or more ranks above smaller RSA)
+2. ECDSA P-384
+3. Ed25519
+4. ECDSA P-256, then P-521 (OpenSSH ranks P-521 below P-256)
+5. RSA (3072 bits or more ranks above smaller RSA)
+
+ECDSA keys are always generated with an explicit curve (P-384 where the server accepts it), not left to `ssh-keygen`'s default, which differs between OpenSSH versions. OpenSSH's newer hybrid, ML-DSA-87 with P-384 (`ssh-mldsa87-p384`), is recognised and shown as post-quantum, but isn't generated while OpenSSH leaves it switched off by default.
 
 `ssh-user-rotate --all --upgrade --dry-run` shows which logins can move up. Old devices that need deprecated algorithms get them only in their own host config (`ssh-new --legacy`).
 

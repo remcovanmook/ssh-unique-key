@@ -196,6 +196,7 @@ if [ -z "$PHASE" ]; then
         cp -p "$T/$kf.pub" "$NEXT/old/$kf.pub" || { rollback; err "Cannot record the old keys."; }
         case "$kf" in
             id_rsa) ssh-keygen -q -t rsa -b 4096 -N "" -C "$NAME" -f "$NEXT/$kf" >/dev/null ;;
+            id_ecdsa) ssh-keygen -q -t ecdsa -b 384 -N "" -C "$NAME" -f "$NEXT/$kf" >/dev/null ;;
             *)      ssh-keygen -q -t "${kf#id_}" -N "" -C "$NAME" -f "$NEXT/$kf" >/dev/null ;;
         esac
         [ -f "$NEXT/$kf" ] && [ -f "$NEXT/$kf.pub" ] || { rollback; err "ssh-keygen failed; nothing changed."; }

@@ -129,6 +129,39 @@ check "new key authorized" remote_has "$ID.pub"
 refute "old key still authorized" remote_has "$OLD"
 refute "rejected ed25519 key left on host" grep -q "^ssh-ed25519 AAAAC3" "$FAKE_REMOTE/home/.ssh/authorized_keys"
 
+# OpenSSH's order since December 2026: ECDSA P-384 above Ed25519, P-256 and
+# P-521 below it. The curve is always given to ssh-keygen explicitly.
+bits() { ssh-keygen -l -f "$1" | awk '{print $1}'; }
+new_case "ECDSA P-384 above ed25519 when the server offers it"
+add_host alpha.test a; add_user root ed25519
+echo "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+run --upgrade root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "ed25519 upgraded to ecdsa P-384" [ "$(keytype "$ID.pub")" = "ECDSA" ] && [ "$(bits "$ID.pub")" = "384" ]
+check "new key authorized" remote_has "$ID.pub"
+refute "old ed25519 key still authorized" remote_has "$OLD"
+run --upgrade root@alpha.test
+check "P-384 is the strongest this server takes" grep -q "^skipped.*already the strongest" <<<"$OUT"
+
+new_case "a server without P-384: ed25519 is not moved down to P-256"
+add_host alpha.test a; add_user root ed25519
+run --upgrade root@alpha.test
+check "skipped" grep -q "^skipped.*already the strongest" <<<"$OUT"
+
+new_case "a P-521 key ranks below P-256 and ed25519, so it moves up"
+add_host alpha.test a; add_user root ecdsa 521
+run --upgrade --dry-run root@alpha.test
+check "planned: ecdsa-521 to ed25519" grep -q "^planned.*ecdsa-521.*ed25519.*would upgrade" <<<"$OUT"
+
+new_case "P-384 advertised but rejected: back to ed25519"
+add_host alpha.test a; add_user root rsa 2048
+echo "ssh-ed25519,ecdsa-sha2-nistp384,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+echo "ECDSA" > "$FAKE_REMOTE/reject_types"
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "fell back to ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+refute "rejected ecdsa key left on the server" grep -q "^ecdsa-sha2-nistp384 " "$FAKE_REMOTE/home/.ssh/authorized_keys"
+
 new_case "a login that succeeds via the OLD key does not count as verification"
 add_host alpha.test a; add_user root rsa 2048
 fp "$ID.pub" > "$FAKE_REMOTE/accept_only_fp"      # host will only ever accept the old key
