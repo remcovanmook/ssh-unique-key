@@ -20,7 +20,11 @@ usage() {
     echo "  generate-sk <name>    Generate hardware keys"
     echo "  generate-opk <name>   Generate OpenPubKey (opkssh) identity"
     echo "  edit-config <name>    Edit template config"
-    echo "  remove <name>         Remove template"
+    echo "  remove <name>         Remove template (refused while logins use it)"
+    echo "Options:"
+    echo "  --json                One JSON result object on stdout (create,"
+    echo "                        generate-keys, remove); progress on stderr"
+    echo "  --yes                 Do not ask before removing"
     echo "  -v, --verbose         Enable verbose output"
     echo "  -h, --help            Show this help message"
     echo "  -V, --version         Show version information"
@@ -28,17 +32,32 @@ usage() {
 }
 
 # Parse global flags
-POSITIONAL_ARGS=()
+POSITIONAL_ARGS=(); JSON=0; ASSUME_YES=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage ;;
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
+        --json) JSON=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
         -*) err "Unknown option $1"; usage ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
 done
-set -- "${POSITIONAL_ARGS[@]}"
+set -- ${POSITIONAL_ARGS[@]+"${POSITIONAL_ARGS[@]}"}
+
+# --json: everything a command prints goes to stderr; the one result object
+# goes to the original stdout (fd 3).
+if [ "$JSON" -eq 1 ]; then exec 3>&1 1>&2; fi
+result() { # result KEY VALUE ... (strings)
+    [ "$JSON" -eq 1 ] || return 0
+    local out="{\"ok\":true" k v
+    while [ "$#" -ge 2 ]; do
+        k="$1"; v="$2"; shift 2
+        out="$out,\"$k\":\"$(json_str "$v")\""
+    done
+    printf '%s}\n' "$out" >&3
+}
 
 if [ "$#" -lt 1 ]; then usage; fi
 # The store is created (or checked against this version's layout) only once
@@ -71,16 +90,37 @@ case "$COMMAND" in
         touch "$TEMPLATE_PATH/config" && chmod 600 "$TEMPLATE_PATH/config"
         echo "Created template: $TEMPLATE_NAME"
         log_event "template-create" "$TEMPLATE_NAME" "Created empty template"
+        result action template-create name "$TEMPLATE_NAME"
         ;;
     generate-keys)
         if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
-        echo "Generating standard keys..."
-        ssh-keygen -t ed25519 -f "$TEMPLATE_PATH/id_ed25519" -N "" -C "$TEMPLATE_NAME"
-        ssh-keygen -t ecdsa -b 384 -f "$TEMPLATE_PATH/id_ecdsa" -N "" -C "$TEMPLATE_NAME"
-        ssh-keygen -t rsa -b 4096 -f "$TEMPLATE_PATH/id_rsa" -N "" -C "$TEMPLATE_NAME"
-        chmod 600 "$TEMPLATE_PATH"/id_* && chmod 644 "$TEMPLATE_PATH"/id_*.pub
+        for k in id_ed25519 id_ecdsa id_rsa id_ed25519_sk identity; do
+            if [ -e "$TEMPLATE_PATH/$k" ] || [ -e "$TEMPLATE_PATH/$k.pub" ]; then
+                err "Template '$TEMPLATE_NAME' already has keys; ssh-template-rotate replaces them. Nothing was changed."
+            fi
+        done
+        echo "Generating standard keys (ed25519, ecdsa P-384, rsa 4096)..."
+        # All or nothing: made in a private folder, moved in only when all
+        # three exist. The ECDSA curve is explicit (ssh-keygen's default
+        # differs between OpenSSH versions).
+        GEN=$(mktemp -d "$TEMPLATE_PATH/.gen.XXXXXX") || err "Cannot create a temporary folder."
+        if ssh-keygen -q -t ed25519 -N "" -C "$TEMPLATE_NAME" -f "$GEN/id_ed25519" </dev/null &&
+           ssh-keygen -q -t ecdsa -b 384 -N "" -C "$TEMPLATE_NAME" -f "$GEN/id_ecdsa" </dev/null &&
+           ssh-keygen -q -t rsa -b 4096 -N "" -C "$TEMPLATE_NAME" -f "$GEN/id_rsa" </dev/null &&
+           chmod 600 "$GEN"/id_ed25519 "$GEN"/id_ecdsa "$GEN"/id_rsa &&
+           chmod 644 "$GEN"/id_*.pub; then
+            for k in id_ed25519 id_ecdsa id_rsa; do
+                mv "$GEN/$k.pub" "$TEMPLATE_PATH/$k.pub" && mv "$GEN/$k" "$TEMPLATE_PATH/$k" ||
+                    { rm -rf "$GEN"; err "Could not move the new keys into place."; }
+            done
+            rm -rf "$GEN"
+        else
+            rm -rf "$GEN"
+            err "ssh-keygen failed; nothing was changed."
+        fi
         rm -f "$TEMPLATE_PATH/.type" "$TEMPLATE_PATH/.issuer"
-        log_event "template-genkeys" "$TEMPLATE_NAME" "Generated standard keys"
+        log_event "template-genkeys" "$TEMPLATE_NAME" "Generated standard keys (ed25519, ecdsa-384, rsa-4096)"
+        result action template-genkeys name "$TEMPLATE_NAME" keys "ed25519 ecdsa-384 rsa-4096"
         ;;
     generate-sk)
         if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
@@ -156,13 +196,22 @@ case "$COMMAND" in
         log_event "template-edit" "$TEMPLATE_NAME" "Edited config"
         ;;
     remove)
-        if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
-        read -p "Delete template '$TEMPLATE_NAME'? (y/N) " c
-        if [[ "$c" == "y" || "$c" == "Y" ]]; then 
-            rm -rf "$TEMPLATE_PATH"
-            echo "Deleted."
-            log_event "template-delete" "$TEMPLATE_NAME" "Deleted template"
+        if [ ! -d "$TEMPLATE_PATH" ] || [ -L "$TEMPLATE_PATH" ]; then err "Template not found."; fi
+        # Logins whose identity links into this template would be left with
+        # a dangling key: refuse while there are any.
+        USERS_OF=$(template_logins "$TEMPLATE_PATH" | paste -sd ' ' -)
+        if [ -n "$USERS_OF" ]; then
+            err "Template '$TEMPLATE_NAME' is used by: $USERS_OF. Delete those logins first (ssh-del). Nothing was changed."
         fi
+        if [ "$ASSUME_YES" -ne 1 ]; then
+            [ -t 0 ] || err "Confirmation needed: run it at a terminal, or pass --yes. Nothing was changed."
+            read -r -p "Delete template '$TEMPLATE_NAME'? (y/N) " c
+            [[ "$c" == "y" || "$c" == "Y" ]] || { echo "Nothing deleted."; exit 0; }
+        fi
+        rm -rf "${TEMPLATE_PATH:?}"
+        echo "Deleted."
+        log_event "template-delete" "$TEMPLATE_NAME" "Deleted template"
+        result action template-delete name "$TEMPLATE_NAME"
         ;;
     *) usage ;;
 esac

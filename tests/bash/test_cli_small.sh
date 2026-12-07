@@ -218,5 +218,52 @@ check "a malformed host id is refused" [ "$st" -ne 0 ] && [ -L "$K/by-host/beta.
 out=$(ssh-del --yes --expect-host "$(basename "$D")" --name beta.test 2>&1 </dev/null); st=$?
 check "the right host: removed" [ "$st" -eq 0 ] && [ ! -e "$K/by-host/beta.test" ]
 
+CASE="ssh-template --json: create and generate-keys, all or nothing"
+T="$K/templates"
+out=$(ssh-template --json create fleet 2>/dev/null </dev/null); st=$?
+check "create: exit 0" [ "$st" -eq 0 ]
+check "create: one JSON object on stdout" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r=={"ok":True,"action":"template-create","name":"fleet"}, r' "$out"
+out=$(ssh-template --json generate-keys fleet 2>/dev/null </dev/null); st=$?
+check "generate-keys: exit 0" [ "$st" -eq 0 ]
+check "generate-keys: JSON names the keys" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["ok"] and r["keys"]=="ed25519 ecdsa-384 rsa-4096", r' "$out"
+check "ecdsa is P-384" [ "$(ssh-keygen -l -f "$T/fleet/id_ecdsa.pub" | awk '{print $1}')" = 384 ]
+check "rsa is 4096" [ "$(ssh-keygen -l -f "$T/fleet/id_rsa.pub" | awk '{print $1}')" = 4096 ]
+# GNU stat first: there `stat -f` means file-system status and "succeeds".
+check "private keys 600" [ "$(stat -c %a "$T/fleet/id_ed25519" 2>/dev/null || stat -f %Lp "$T/fleet/id_ed25519")" = 600 ]
+refute "no temporary folder left" ls -d "$T/fleet"/.gen.*
+check "history records it" grep -q '"action":"template-genkeys","target":"fleet"' "$K/history.jsonl"
+fp=$(ssh-keygen -l -f "$T/fleet/id_ed25519.pub")
+out=$(ssh-template generate-keys fleet 2>&1 </dev/null); st=$?
+check "again: refused" [ "$st" -ne 0 ] && grep -q "already has keys" <<<"$out"
+check "again: keys unchanged" [ "$(ssh-keygen -l -f "$T/fleet/id_ed25519.pub")" = "$fp" ]
+# ssh-keygen fails on the third key: nothing is left behind.
+mkdir -p "$SANDBOX/failkg"
+cat > "$SANDBOX/failkg/ssh-keygen" <<EOF
+#!/bin/sh
+case " \$* " in *" -t rsa "*) echo "simulated failure" >&2; exit 1 ;; esac
+exec "$(command -v ssh-keygen)" "\$@"
+EOF
+chmod +x "$SANDBOX/failkg/ssh-keygen"
+ssh-template create half >/dev/null 2>&1 </dev/null
+out=$(PATH="$SANDBOX/failkg:$PATH" ssh-template generate-keys half 2>&1 </dev/null); st=$?
+check "a failing ssh-keygen: refused" [ "$st" -ne 0 ] && grep -q "nothing was changed" <<<"$out"
+refute "no key left behind" ls "$T/half"/id_*
+refute "no temporary folder left" ls -d "$T/half"/.gen.*
+
+CASE="ssh-template remove: refused while logins use the template"
+mkdir -p -m 700 "$D/ci"
+ln -s "../../../templates/fleet/id_ed25519" "$D/ci/identity"
+ln -s "../../../templates/fleet/id_ed25519.pub" "$D/ci/identity.pub"
+out=$(ssh-template --yes remove fleet 2>&1 </dev/null); st=$?
+check "refused, naming the login" [ "$st" -ne 0 ] && grep -q "used by: ci@alpha.test" <<<"$out"
+check "template kept" [ -f "$T/fleet/id_ed25519" ]
+rm -rf "$D/ci"
+out=$(ssh-template remove fleet 2>&1 </dev/null); st=$?
+check "no terminal, no --yes: refused" [ "$st" -ne 0 ] && [ -d "$T/fleet" ]
+out=$(ssh-template --yes --json remove fleet 2>/dev/null </dev/null); st=$?
+check "unused: removed" [ "$st" -eq 0 ] && [ ! -e "$T/fleet" ]
+check "JSON result" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["action"]=="template-delete"' "$out"
+check "history records it" grep -q '"action":"template-delete","target":"fleet"' "$K/history.jsonl"
+
 export HOME="$REAL_HOME" PATH="$REAL_PATH"
 exit "$rc"

@@ -8,12 +8,15 @@ through ssh-del --json).
 """
 import json
 import os
-import shutil
+import re
 import subprocess
 
 from . import HOST_DIR, LOG_FILE, TEMPLATE_DIR, TMP_DIR, UUID_DIR
 from . import identity_scan, validators
 from .subprocess_runner import run_cli
+
+# The colour codes err()/warn()/info() add; stripped from text shown in the UI.
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 FAVICON_SVG = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
@@ -45,7 +48,27 @@ def api_templates_get(_req):
     return _json(identity_scan.get_templates_list())
 
 
+def _ssh_template(*args, timeout=120):
+    """Run ssh-template --json; (ok, result-or-None, stderr)."""
+    result = run_cli("ssh-template", "--json", *args, json_output=True, timeout=timeout)
+    data = result["data"] if isinstance(result["data"], dict) else None
+    ok = result["returncode"] == 0 and bool(data and data.get("ok") is True)
+    return ok, data, _ANSI.sub("", result["stderr"])
+
+
+def _last_line(text, default):
+    """The last non-empty line of a command's stderr, without the colour
+    codes err() adds: the message shown to the user."""
+    lines = [_ANSI.sub("", ln).strip() for ln in text.splitlines()]
+    lines = [ln for ln in lines if ln]
+    return lines[-1] if lines else default
+
+
 def api_templates_post(req):
+    """Create a template through ssh-template (it writes the history). A
+    standard template gets its keys at once (generate-keys, all or nothing);
+    if that fails the empty template is removed again. Hardware-key and
+    OpenPubKey templates get theirs interactively over /ws."""
     try:
         name = validators.validate_template_name(req.form.get("name", ""))
     except ValueError as e:
@@ -53,34 +76,38 @@ def api_templates_post(req):
     tmpl_type = req.form.get("type", "standard")
     if tmpl_type not in ("standard", "sk", "opk"):
         return _err("invalid template type")
-    path = os.path.join(TEMPLATE_DIR, name)
-    if os.path.exists(path):
+    if os.path.lexists(os.path.join(TEMPLATE_DIR, name)):
         return _err("template already exists")
-    os.makedirs(path, mode=0o700)
+    ok, _data, log = _ssh_template("create", name)
+    if not ok:
+        return _json({"ok": False, "error": _last_line(log, "ssh-template create failed"),
+                      "log": log}, 500)
     if tmpl_type == "standard":
-        # Phase 4 moves this behind `ssh-template generate-keys --json`.
-        proc = subprocess.run(
-            ["ssh-keygen", "-t", "ed25519", "-f", os.path.join(path, "id_ed25519"),
-             "-N", "", "-C", f"template:{name}"],
-            capture_output=True, text=True,
-        )
-        if proc.returncode != 0:
-            shutil.rmtree(path, ignore_errors=True)
-            return _err(f"ssh-keygen failed: {proc.stderr}", 500)
-    # sk/opk: directory only — key generation runs interactively over /ws.
-    return _json({"ok": True, "name": name, "type": tmpl_type})
+        ok, data, log2 = _ssh_template("generate-keys", name, timeout=300)
+        log += log2
+        if not ok:
+            _ssh_template("--yes", "remove", name)
+            return _json({"ok": False, "error": _last_line(log2, "key generation failed"),
+                          "log": log}, 500)
+        return _json({"ok": True, "name": name, "type": tmpl_type,
+                      "keys": data.get("keys", ""), "log": log})
+    return _json({"ok": True, "name": name, "type": tmpl_type, "log": log})
 
 
 def api_template_delete(req):
+    """Remove a template through ssh-template, which refuses while logins
+    still use it (they would be left with a dangling key)."""
     try:
         name = validators.validate_template_name(req.params["name"])
     except ValueError as e:
         return _err(str(e))
-    path = os.path.join(TEMPLATE_DIR, name)
-    if not os.path.isdir(path):
+    if not os.path.isdir(os.path.join(TEMPLATE_DIR, name)):
         return _err("not found", 404)
-    shutil.rmtree(path)
-    return _json({"ok": True})
+    ok, _data, log = _ssh_template("--yes", "remove", name)
+    if not ok:
+        return _json({"ok": False, "error": _last_line(log, "ssh-template remove failed"),
+                      "log": log}, 409)
+    return _json({"ok": True, "log": log})
 
 
 def api_history(_req):
@@ -120,7 +147,7 @@ def api_user_rotate(req):
         return _err(str(e))
     result = run_cli("ssh-user-rotate", uuid, user)
     ok = result["returncode"] == 0
-    output = result["stderr"] + "\n" + result["stdout"]
+    output = _ANSI.sub("", result["stderr"]) + "\n" + result["stdout"]
     return _json({"ok": ok, "output": output}, 200 if ok else 500)
 
 
@@ -142,9 +169,9 @@ def _bulk_rotation(*flags):
         elif isinstance(obj, dict):
             summary = obj
     if summary is None:
-        return _err("rotation produced no summary: " + result["stderr"][-2000:], 500)
+        return _err("rotation produced no summary: " + _ANSI.sub("", result["stderr"])[-2000:], 500)
     return _json({"ok": bool(summary.get("ok")), "items": items,
-                  "summary": summary, "log": result["stderr"]})
+                  "summary": summary, "log": _ANSI.sub("", result["stderr"])})
 
 
 def api_rotate_plan(_req):
@@ -180,10 +207,9 @@ def _ssh_del(*args):
     data = result["data"] if isinstance(result["data"], dict) else {}
     ok = result["returncode"] == 0 and data.get("ok") is True
     if not ok:
-        lines = [ln for ln in result["stderr"].splitlines() if ln.strip()]
-        return _json({"ok": False, "error": lines[-1] if lines else "ssh-del failed",
-                      "log": result["stderr"]}, 500)
-    return _json({**data, "log": result["stderr"]})
+        return _json({"ok": False, "error": _last_line(_ANSI.sub("", result["stderr"]), "ssh-del failed"),
+                      "log": _ANSI.sub("", result["stderr"])}, 500)
+    return _json({**data, "log": _ANSI.sub("", result["stderr"])})
 
 
 def api_user_delete(req):

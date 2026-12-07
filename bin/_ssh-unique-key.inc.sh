@@ -514,6 +514,26 @@ file_mode() {
     stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null    # GNU first; see file_mtime
 }
 
+# template_logins TEMPLATE_DIR -> one "user@name" (or "user@host <uuid>" for
+# a host without a name) per login whose identity links into that template.
+template_logins() {
+    local tp d ud u t tdir name
+    tp=$(cd "$1" 2>/dev/null && pwd -P) || return 0
+    for d in "$UUID_DIR"/*/; do
+        d=${d%/}; is_valid_uuid "$(basename "$d")" || continue
+        for ud in "$d"/*/; do
+            [ -d "$ud" ] && [ ! -L "${ud%/}" ] || continue
+            ud=${ud%/}; u=$(basename "$ud"); is_valid_user "$u" || continue
+            [ -L "$ud/identity" ] || continue
+            t=$(readlink "$ud/identity")
+            tdir=$(cd "$ud" && cd "$(dirname "$t")" 2>/dev/null && pwd -P) || continue
+            [ "$tdir" = "$tp" ] || continue
+            name=$(host_names "$(basename "$d")" | head -1)
+            echo "$u@${name:-host $(basename "$d")}"
+        done
+    done
+}
+
 # host_names UUID -> the by-host names that point at host-uuid/UUID, sorted.
 host_names() {
     local l
