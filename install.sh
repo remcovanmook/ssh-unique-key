@@ -143,7 +143,12 @@ refresh_host_state() {
         rm -rf "$KEY_DIR" "$BASE_DIR/conn"
         mkdir -p -m 700 "$KEY_DIR"
         count=0
+        stray=0
         for dir in "$UUID_DIR"/*/; do
+            # Links an old ssh-new bug left inside host directories.
+            while IFS= read -r l; do
+                [ -n "$l" ] && rm -f "$l" && stray=$((stray + 1))
+            done < <(nested_host_links "${dir%/}")
             [ -f "$dir/known_host_keys" ] || continue
             if write_host_pin "${dir%/}" && index_host_keys "${dir%/}"; then
                 count=$((count + 1))
@@ -152,6 +157,7 @@ refresh_host_state() {
             fi
         done
         [ "$count" -eq 0 ] || msg "Refreshed host-key pins and index for $count existing host(s)."
+        [ "$stray" -eq 0 ] || msg "Removed $stray stray link(s) an older ssh-new left inside host directories."
     )
 }
 
@@ -170,11 +176,9 @@ warn_shared_identities() {
         name=$(basename "$link")
         user=$(find "$link/" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -1)
         [ -n "$user" ] || continue
-        extra=$(ssh -F "$CONFIG_FILE" -G "$(basename "$user")@$name" 2>/dev/null </dev/null |
-            awk -v k="$KEYS_DIR/" '$1 == "identityfile" {
-                    path = $0; sub(/^identityfile /, "", path)     # whole path: it may contain spaces
-                    if (index(path, k) != 1 && path !~ /%[hnkC]/) print path
-                }')
+        # shellcheck source=bin/_ssh-unique-key.inc.sh
+        extra=$(source "$INSTALL_LIB/_ssh-unique-key.inc.sh" &&
+            shared_identity_files "$CONFIG_FILE" "$(basename "$user")@$name")
         if [ -n "$extra" ]; then
             warn "Your ssh config also lists these keys for every host:"
             echo "$extra" | sed 's/^/      /'
@@ -269,6 +273,11 @@ do_install() {
     verify_config_block
     
     msg "Installing scripts to stable location $INSTALL_LIB..."
+    # `mkdir -p -m 700 a/b` gives 700 to b only, so the store itself is made
+    # (and, for stores created by earlier versions, corrected) explicitly.
+    # tmp/ holds the web UI's short-lived askpass and pin files.
+    mkdir -p "$KEYS_DIR" && chmod 700 "$KEYS_DIR"
+    [ -d "$KEYS_DIR/tmp" ] && chmod 700 "$KEYS_DIR/tmp"
     mkdir -p -m 700 "$INSTALL_LIB"
     # Copy from repo source to stable lib dir, explicitly excluding directories/pycache
     find "$SOURCE_DIR" -maxdepth 1 -type f -not -name '.*' -exec cp -f {} "$INSTALL_LIB/" \;

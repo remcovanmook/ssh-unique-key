@@ -268,3 +268,119 @@ check_cert_validity() {
     fi
     return 0
 }
+
+# --- Shared inspection helpers ---------------------------------------------
+
+# json_str STRING -> STRING escaped for use inside a JSON string literal.
+# Control characters other than \n \t \r are dropped (names on disk are not
+# trusted to be clean).
+json_str() {
+    local s="$1"
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\t'/\\t}
+    s=${s//$'\r'/\\r}
+    printf '%s' "$s" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177'
+}
+
+# key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
+# KI_RANK is the strength ladder ssh-user-rotate and ssh-list share:
+# ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072 10 > dsa 0;
+# -1 for hardware-backed and unknown keys. Below 20 is "weak".
+key_info() {
+    local line type
+    line=$(ssh-keygen -l -f "$1" 2>/dev/null) || return 1
+    KI_BITS=${line%% *}
+    case "$KI_BITS" in ''|*[!0-9]*) return 1 ;; esac
+    KI_FP=$(printf '%s\n' "$line" | awk '{print $2}')
+    case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
+    type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
+    case "$type" in
+        ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
+        ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
+        RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
+                 if [ "$KI_BITS" -ge 3072 ]; then KI_RANK=20; else KI_RANK=10; fi ;;
+        DSA)     KI_FAMILY="dsa";     KI_RANK=0;  KI_LABEL="dsa-$KI_BITS" ;;
+        *-SK)    KI_FAMILY="sk";      KI_RANK=-1; KI_LABEL="hardware" ;;
+        *)       KI_FAMILY="unknown"; KI_RANK=-1; KI_LABEL="unknown" ;;
+    esac
+    return 0
+}
+
+# file_mtime FILE -> seconds since the epoch (macOS and GNU stat).
+# GNU first: there `stat -f` means file-system status and "succeeds" with
+# the wrong answer, while BSD stat rejects -c outright.
+file_mtime() {
+    stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}
+
+# ssh_config_args -> sets SSH_CFG (an array) for `ssh -G`.
+# ssh reads ~/.ssh/config from the account's home directory, not from $HOME.
+# The store (and the config block install.sh wrote) follow $HOME, so when the
+# two differ, point ssh at the config that belongs to this store.
+ssh_config_args() {
+    local acct acct_home=""
+    SSH_CFG=()
+    acct=$(id -un)
+    case "$acct" in ''|-*|*[!a-zA-Z0-9._-]*) return 0 ;; esac
+    eval "acct_home=~$acct"      # safe: the name is checked just above
+    if [ -f "$HOME/.ssh/config" ] &&
+        [ "$(cd "$HOME" 2>/dev/null && pwd -P)" != "$(cd "$acct_home" 2>/dev/null && pwd -P)" ]; then
+        SSH_CFG=(-F "$HOME/.ssh/config")
+    fi
+    return 0
+}
+
+# shared_identity_files CONFIG USER@NAME -> one path per line: the identity
+# files the user's own config lists for that login that are SHARED between
+# hosts. Ours (under the store) and per-host paths (containing %h, %n, %k or
+# %C, e.g. ~/.ssh/keys/%r@%h) are left out: a host can only be shown a key
+# made for that same host through those.
+shared_identity_files() {
+    ssh -F "$1" -G -- "$2" 2>/dev/null </dev/null |
+        awk -v k="$BASE_DIR/" '$1 == "identityfile" {
+                path = $0; sub(/^identityfile /, "", path)     # whole path: it may contain spaces
+                if (index(path, k) != 1 && path !~ /%[hnkC]/) print path
+            }'
+}
+
+# file_mode PATH -> permission bits in octal, e.g. 600 (macOS and GNU stat).
+file_mode() {
+    stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null    # GNU first; see file_mtime
+}
+
+# host_names UUID -> the by-host names that point at host-uuid/UUID, sorted.
+host_names() {
+    local l
+    for l in "$HOST_DIR"/*; do
+        [ -L "$l" ] || continue
+        [ "$(basename "$(readlink "$l")")" = "$1" ] && basename "$l"
+    done | sort
+}
+
+# host_pin_current DIR -> success if DIR's generated pin files exist, point at
+# DIR, and hold exactly the stored host keys (see write_host_pin).
+host_pin_current() {
+    local dir="$1"
+    [ -f "$dir/pinned.conf" ] && [ -f "$dir/known_hosts.pin" ] || return 1
+    grep -qF -- "UserKnownHostsFile \"$dir/known_hosts.pin\"" "$dir/pinned.conf" || return 1
+    grep -qF -- "IdentityFile \"$dir/%r/identity\"" "$dir/pinned.conf" || return 1
+    [ "$(stored_host_keys "$dir/known_host_keys" | sed 's/^/* /' | sort)" = "$(sort "$dir/known_hosts.pin")" ]
+}
+
+# nested_host_links DIR -> links directly inside host directory DIR that are
+# named like a host UUID and point at a host directory. Versions of ssh-new
+# before 2026-12 ran `ln -sf <host dir> by-host/<name>` without -n; when the
+# name already existed, that created a link INSIDE the host directory
+# instead of replacing the name. They are not users and are safe to remove.
+nested_host_links() {
+    local l n
+    for l in "$1"/*; do
+        [ -L "$l" ] || continue
+        n=$(basename "$l")
+        case "$n" in *[!0-9a-f]*) continue ;; esac
+        [ "${#n}" -eq 64 ] || continue
+        [ "$(basename "$(readlink "$l")")" = "$n" ] && printf '%s\n' "$l"
+    done
+}

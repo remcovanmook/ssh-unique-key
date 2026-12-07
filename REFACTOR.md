@@ -176,7 +176,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 1. **Introduce `$BASE_DIR/SCHEMA`.** Contains the integer `2`. `ensure_base_dirs` writes it on init. (W7 closed.)
 2. **Migrate `history.log` → `history.jsonl`.** Phase 1 may temporarily keep both; this phase removes the legacy file. `ssh-history` reads JSONL; one-shot in-place rewrite of any existing v1 log. (W6 closed.)
-3. **`bin/ssh-doctor`.** Walks `$BASE_DIR`, checks: perms (0700/0600/0644 as schemed), every symlink target is inside `$BASE_DIR`, every `known_host_keys` parses, every `identity` is either real-file or valid-symlink, no orphan `by-key`/`by-host` symlinks, SCHEMA matches expected. Reports anomalies; exits non-zero on any failure.
+3. **`bin/ssh-doctor`.** *Built ahead of the phase (see "Inventory and health check" above), without the `SCHEMA` check, which arrives with task 1.* Walks `$BASE_DIR`, checks: perms (0700/0600/0644 as schemed), every symlink target is inside `$BASE_DIR`, every `known_host_keys` parses, every `identity` is either real-file or valid-symlink, no orphan `by-key`/`by-host` symlinks, SCHEMA matches expected. Reports anomalies; exits non-zero on any failure.
 4. **CI fixtures.** A `tests/fixtures/` tree representing: clean install, after-provision, after-rotation, after-template-create. `scripts/check fixtures` runs `ssh-doctor` against each.
 5. **Resolve W1 (UUID under partial scans).** Three options on the table:
    - **(a)** Refuse to create new identity if the scan returns fewer than N (e.g. 2) keys.
@@ -210,6 +210,27 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 - `git grep "subprocess.run\|subprocess.Popen" lib/ssh_ui/` shows only calls into `bin/ssh-*`.
 - `git grep "ssh-keygen\|ssh-keyscan\|ssh-copy-id" lib/ssh_ui/` returns nothing.
 - Manually running `ssh-history` after a sequence of UI operations shows entries for every mutation.
+
+---
+
+## Inventory and health check: `ssh-list`, `ssh-doctor` (2026-12-07)
+
+> **Status: BUILT, on branch `feat/list-doctor`; not yet merged.**
+> `ssh-list` shows every host with its names and, per user, key type, age
+> and what needs attention (`--weak`, `--json`, `ssh-list <host>` for
+> detail). `ssh-doctor` checks the ssh client, the config block and the
+> store, and gives a fix for every finding; it exits 1 on failures and
+> changes nothing. Phase 3 task 3 minus the `SCHEMA` check.
+>
+> Building them on a real store found three defects, fixed on the same
+> branch: commands started from `~/bin` could not find their include files
+> (W12, a regression from the connect-time lookup PR); `ssh-new` had nested
+> stray links inside host directories, which `ssh-user-rotate --all` took for
+> users (W13); and the installer left the store directory itself at the
+> default mode (now 700). Shared helpers (`key_info`, `json_str`,
+> `ssh_config_args`, `shared_identity_files`, …) moved into
+> `_ssh-unique-key.inc.sh`. Tests: `tests/bash/test_list_doctor.sh`, plus an
+> installer case that starts every command through its `~/bin` link.
 
 ---
 

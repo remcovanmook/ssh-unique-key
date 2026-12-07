@@ -190,6 +190,17 @@ setting other.test port >/dev/null
 check "helper runs for a name that is not pinned" [ -d "$STORE/conn" ]
 check "host-key command set for a name that is not pinned" grep -q ssh-unique-key-conn <<<"$(setting other.test knownhostscommand)"
 
+new_case "every command works when started through its link in ~/bin"
+install
+for cmd in "$HOME"/bin/ssh-*; do
+    name=$(basename "$cmd")
+    [ "$name" = "ssh-ui" ] && continue          # starts a server; its path logic is separate
+    out=$("$cmd" --help 2>&1 </dev/null)
+    refute "$name cannot find its include files" grep -q "No such file or directory" <<<"$out"
+    [ "$name" = "ssh-template-rotate" ] || check "$name prints its usage" grep -qi "usage" <<<"$out"   # still a stub
+done
+refute "include files linked onto PATH" ls "$HOME"/bin/_*
+
 new_case "an ssh without Tag support still gets the lookup, for every connection"
 printf 'Host keepme\n    User someone\n' > "$CFG"
 mkdir -p "$SANDBOX/$N/oldbin"

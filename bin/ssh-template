@@ -1,6 +1,13 @@
 #!/bin/bash
 set -e
-SCRIPT_DIR=$(dirname "$0")
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 ensure_base_dirs

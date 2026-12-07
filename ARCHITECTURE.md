@@ -57,6 +57,8 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
 - **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. *`ssh-rotate` resolved: rebuilt as the host-key change command (§7).* `ssh-template-rotate` is still a stub, rebuilt in Phase 5.
+- **W12: commands could not find their include files when started from `~/bin`.** *(Resolved.)* Introduced when the installer stopped linking `_*.inc.sh` into `~/bin`: every command located its includes next to the name it was started by. Each command now follows its link to its real location first, and the installer test starts every command through its `~/bin` link.
+- **W13: `ssh-new` nested a link inside the host directory when re-run for a known name** (`ln -sf` without `-n` on an existing link to a directory). *(Resolved.)* The stray links were enumerated as users by `ssh-user-rotate --all`, which then reported a failure per host. Fixed in `ssh-new`, skipped by every user enumeration, removed by `install.sh`, reported by `ssh-doctor`.
 - **W11: the `%K` config block never worked and broke ssh on install.** *(Resolved; see §6 "Why not `%K`".)* Day-to-day connections were silently verified against the ordinary `~/.ssh/known_hosts` instead of the stored keys, for anyone who had hand-removed the fatal lines.
 - **W10: `ssh-user-rotate` could lock the user out.** *(Resolved by the rotation rebuild; see §7.)* The original kept the new key in a temp file deleted on exit, removed the old key from the host before the local swap, and "verified" the new key with a login that the old key (offered through the user's own config) could satisfy. It also relied on `ssh-copy-id`, which skips installation when an offered key already logs in.
 
@@ -609,7 +611,8 @@ ssh-unique-key/
 │   ├── ssh-backup
 │   ├── ssh-restore
 │   ├── ssh-history
-│   ├── ssh-doctor               (new in Phase 3)
+│   ├── ssh-list                 inventory of hosts, names and logins (read-only)
+│   ├── ssh-doctor               health check of client, config block and store (read-only)
 │   └── ssh-ui                   exec python3 lib/ssh-ui.py
 ├── lib/
 │   ├── ssh-ui.py            ← entry point: `python3 ssh-ui.py`

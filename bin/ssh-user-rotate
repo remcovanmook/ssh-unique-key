@@ -17,7 +17,14 @@
 # explicitly, because a failure mid-rotation needs deliberate handling.
 set -u
 umask 077
-SCRIPT_DIR=$(dirname "$0")
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 # shellcheck source=./_validators.inc.sh
@@ -86,13 +93,6 @@ if [ -n "$OLDER_THAN" ] && ! is_valid_days "$OLDER_THAN"; then
 fi
 
 # --- Output ---------------------------------------------------------------
-json_str() {
-    local s="$1"
-    s=${s//\\/\\\\}
-    s=${s//\"/\\\"}
-    printf '%s' "$s"
-}
-
 # emit_result STATUS TARGET FROM TO REASON
 emit_result() {
     if [ "$JSON" -eq 1 ]; then
@@ -105,27 +105,7 @@ emit_result() {
 }
 
 # --- Key inspection -------------------------------------------------------
-# key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
-key_info() {
-    local line type
-    line=$(ssh-keygen -l -f "$1" 2>/dev/null) || return 1
-    KI_BITS=${line%% *}
-    case "$KI_BITS" in ''|*[!0-9]*) return 1 ;; esac
-    KI_FP=$(printf '%s\n' "$line" | awk '{print $2}')
-    case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
-    type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
-    case "$type" in
-        ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
-        ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
-        RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
-                 if [ "$KI_BITS" -ge 3072 ]; then KI_RANK=20; else KI_RANK=10; fi ;;
-        DSA)     KI_FAMILY="dsa";     KI_RANK=0;  KI_LABEL="dsa-$KI_BITS" ;;
-        *-SK)    KI_FAMILY="sk";      KI_RANK=-1; KI_LABEL="hardware" ;;
-        *)       KI_FAMILY="unknown"; KI_RANK=-1; KI_LABEL="unknown" ;;
-    esac
-    return 0
-}
-
+# key_info (in _ssh-unique-key.inc.sh) classifies an existing key.
 # Strength of a key this script would generate, by family. The single table
 # that defines "stronger": extend here when OpenSSH gains new key types.
 new_key_rank() {
@@ -165,6 +145,7 @@ users_for_uuid() {
     local dir name
     for dir in "$UUID_DIR/$1"/*/; do
         [ -d "$dir" ] || continue
+        [ -L "${dir%/}" ] && continue        # a link, not a user (see nested_host_links)
         name=$(basename "$dir")
         is_valid_user "$name" || continue
         printf '%s\n' "$name"

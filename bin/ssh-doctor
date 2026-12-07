@@ -1,0 +1,273 @@
+#!/bin/bash
+# ssh-doctor — is this installation healthy? Checks the ssh client, the
+# ~/.ssh/config block, and every part of the store, and says how to fix what
+# it finds. Read-only: it never changes anything.
+#
+# Exit status: 0 when nothing is wrong (warnings allowed), 1 when something
+# is broken.
+set -u
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
+# shellcheck source=./_ssh-unique-key.inc.sh
+source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+# shellcheck source=./_validators.inc.sh
+source "${SCRIPT_DIR}/_validators.inc.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: ssh-doctor [options]
+
+Checks your ssh client, the ssh-unique-key block in ~/.ssh/config, and the
+key store, and explains how to fix anything it finds. Changes nothing.
+
+Options:
+  -q, --quiet     Show only problems and warnings
+  -V, --verbose   Enable verbose output
+  -h, --help      Show this help message
+  -v, --version   Show version information
+
+Exit status is 1 if anything is broken, 0 otherwise.
+EOF
+    exit "${1:-0}"
+}
+
+QUIET=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        -v|--version) show_version ;;
+        -V|--verbose) VERBOSE=1; shift ;;
+        -q|--quiet) QUIET=1; shift ;;
+        *) echo "Unknown argument $1" >&2; usage 1 ;;
+    esac
+done
+
+if [ -t 1 ]; then C_OK=$'\033[0;32m'; C_WARN=$'\033[0;33m'; C_FAIL=$'\033[0;31m'; C_OFF=$'\033[0m'
+else C_OK=""; C_WARN=""; C_FAIL=""; C_OFF=""; fi
+N_FAIL=0; N_WARN=0
+section() { [ "$QUIET" -eq 1 ] || printf '\n%s\n' "$1"; }
+ok()   { [ "$QUIET" -eq 1 ] || printf '  %s[ok]%s   %s\n' "$C_OK" "$C_OFF" "$1"; }
+warnc() { N_WARN=$((N_WARN + 1)); printf '  %s[warn]%s %s\n' "$C_WARN" "$C_OFF" "$1"; [ -z "${2:-}" ] || printf '         -> %s\n' "$2"; }
+fail() { N_FAIL=$((N_FAIL + 1)); printf '  %s[FAIL]%s %s\n' "$C_FAIL" "$C_OFF" "$1"; [ -z "${2:-}" ] || printf '         -> %s\n' "$2"; }
+
+REINSTALL="re-run ./install.sh from the ssh-unique-key checkout"
+CFG="$HOME/.ssh/config"
+BLOCK_START="# --- SSH-UNIQUE-KEY START ---"
+BLOCK_END="# --- SSH-UNIQUE-KEY END ---"
+
+# --- ssh client ---------------------------------------------------------------
+section "ssh client"
+HAS_KHC=0
+if ! command -v ssh >/dev/null 2>&1; then
+    fail "no ssh on PATH" "install OpenSSH"
+else
+    ok "$(command -v ssh) ($(ssh -V 2>&1 | cut -d, -f1))"
+    if ssh -o KnownHostsCommand=none -G sshuk-doctor.invalid >/dev/null 2>&1 </dev/null; then
+        HAS_KHC=1; ok "supports lookup by host key (KnownHostsCommand)"
+    else
+        warnc "this ssh has no KnownHostsCommand: hosts are found by name only" "OpenSSH 8.5 or newer enables lookup by host key"
+    fi
+    if ssh_supports_tag; then ok "supports skipping the lookup for pinned names (Tag)"
+    else warnc "this ssh has no Tag: the lookup runs for every connection" "OpenSSH 9.4 or newer avoids that"; fi
+fi
+
+# --- ~/.ssh/config ------------------------------------------------------------
+section "$CFG"
+BLOCK=""
+if [ ! -f "$CFG" ]; then
+    fail "does not exist" "$REINSTALL"
+else
+    n_start=$(grep -cxF -- "$BLOCK_START" "$CFG"); n_end=$(grep -cxF -- "$BLOCK_END" "$CFG")
+    if [ "$n_start" -eq 0 ] && [ "$n_end" -eq 0 ]; then
+        fail "has no ssh-unique-key block: provisioned hosts are not used" "$REINSTALL"
+    elif [ "$n_start" -ne 1 ] || [ "$n_end" -ne 1 ]; then
+        fail "the ssh-unique-key block is damaged ($n_start start, $n_end end markers)" "fix the markers by hand, then $REINSTALL"
+    else
+        ok "ssh-unique-key block present"
+        BLOCK=$(awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1} p {print} $0 == e {p=0}' "$CFG")
+    fi
+    if perr=$(ssh -F "$CFG" -G sshuk-doctor.invalid 2>&1 >/dev/null </dev/null); then
+        ok "ssh parses it"
+    else
+        fail "ssh cannot parse it, so every ssh command fails: $(printf '%s\n' "$perr" | grep -v '^Pseudo' | head -1)" \
+            "fix the line named above (a backup from install.sh is next to it as config.sshuk-backup-*)"
+    fi
+    if [ -n "$BLOCK" ]; then
+        if printf '%s\n' "$BLOCK" | grep -qE '^[[:space:]]*(Include|IdentityFile).*%K'; then
+            fail "the block is the old %K version, which current ssh rejects" "$REINSTALL"
+        elif ! printf '%s\n' "$BLOCK" | grep -qF 'by-host/%h/pinned.conf'; then
+            fail "the block predates per-host pinning: hosts are not verified against their stored keys" "$REINSTALL"
+        else
+            ok "block pins provisioned names to their stored keys"
+        fi
+        helper=$(printf '%s\n' "$BLOCK" | sed -n 's/^[[:space:]]*KnownHostsCommand "\([^"]*\)".*/\1/p' | head -1)
+        if [ -n "$helper" ]; then
+            if [ -x "$helper" ]; then ok "lookup by host key installed"
+            else fail "the block names a helper that is missing: $helper" "$REINSTALL"; fi
+        elif [ "$HAS_KHC" -eq 1 ]; then
+            warnc "lookup by host key is not installed, although this ssh supports it" "$REINSTALL"
+        fi
+    fi
+fi
+
+# --- commands -----------------------------------------------------------------
+section "commands"
+if p=$(command -v ssh-new 2>/dev/null); then
+    target=$(readlink "$p" 2>/dev/null || echo "$p")
+    case "$target" in
+        "$BASE_DIR/bin/"*) ok "ssh-new and the other commands are on PATH" ;;
+        *) warnc "ssh-new on PATH is not the installed one: $p" "check for an older copy earlier in PATH" ;;
+    esac
+else
+    warnc "ssh-new is not on PATH" "add ~/bin to PATH, or $REINSTALL"
+fi
+
+# --- store --------------------------------------------------------------------
+section "store ($BASE_DIR)"
+if [ ! -d "$BASE_DIR" ]; then
+    warnc "no store yet" "provision a host with: ssh-new <user>@<host>"
+else
+    # The store's directories must not be open to others. ~/.ssh being
+    # private (as ssh itself insists for keys) makes an open one unreachable,
+    # so that case is a warning rather than a failure.
+    parent_private=0
+    case "$(file_mode "$HOME/.ssh")" in *00) parent_private=1 ;; esac
+    open=""
+    for d in "$BASE_DIR" "$BASE_DIR/tmp" "$UUID_DIR" "$HOST_DIR" "$KEY_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR" "$BASE_DIR/conn"; do
+        [ -d "$d" ] || continue
+        case "$(file_mode "$d")" in *00) ;; *) open="$open ${d#"$HOME"/}($(file_mode "$d"))" ;; esac
+    done
+    if [ -z "$open" ]; then
+        ok "store directories are private"
+    elif [ "$parent_private" -eq 1 ]; then
+        warnc "store directories open to others, though ~/.ssh keeps them out:$open" "$REINSTALL (or chmod 700 each)"
+    else
+        fail "store directories open to others:$open" "chmod 700 ~/.ssh and each of these"
+    fi
+
+    if [ -f "$BASE_DIR/rehost.journal" ]; then
+        fail "a host-key change was interrupted" "run ssh-rotate with one of the host's names to finish it"
+    fi
+
+    N_HOSTS=0; N_LOGINS=0; N_NAMES=0; N_TRUSTED=0; N_STRAY=0
+    for d in "$UUID_DIR"/*/; do
+        [ -d "$d" ] || continue
+        d=${d%/}; u=$(basename "$d")
+        is_valid_uuid "$u" || { warnc "unexpected entry in host-uuid/: $u"; continue; }
+        N_HOSTS=$((N_HOSTS + 1))
+        names=$(host_names "$u")
+        label=$(printf '%s\n' "$names" | head -1); label=${label:-host ${u:0:8}}
+
+        if [ -z "$names" ]; then
+            warnc "$label: no name points at this host" "connect once with ssh-new <user>@<name>, or remove it with ssh-del"
+        fi
+        if [ -z "$(stored_host_keys "$d/known_host_keys" 2>/dev/null)" ]; then
+            fail "$label: no usable stored host keys" "re-provision it with ssh-new"
+            continue
+        fi
+        host_pin_current "$d" || fail "$label: pin files missing or out of date, so the host is not verified" "$REINSTALL"
+        [ -e "$d/trusted.conf" ] && N_TRUSTED=$((N_TRUSTED + 1))
+        [ -n "$(nested_host_links "$d")" ] && N_STRAY=$((N_STRAY + 1))
+        case "$(file_mode "$d")" in *00) ;; *) fail "$label: host directory is readable by others" "chmod 700 '$d'" ;; esac
+
+        if [ "$HAS_KHC" -eq 1 ] && [ -n "$helper" ]; then
+            while read -r t k; do
+                [ -n "${t:-}" ] || continue
+                il="$KEY_DIR/$(get_key_hash "$t $k")"
+                if [ ! -L "$il" ] || [ "$(basename "$(readlink "$il")")" != "$u" ]; then
+                    fail "$label: not found by its host key under other names" "$REINSTALL"
+                    break
+                fi
+            done <<< "$(stored_host_keys "$d/known_host_keys")"
+        fi
+
+        for ud in "$d"/*/; do
+            [ -d "$ud" ] || continue
+            [ -L "${ud%/}" ] && continue
+            ud=${ud%/}; user=$(basename "$ud")
+            is_valid_user "$user" || continue
+            N_LOGINS=$((N_LOGINS + 1))
+            id="$ud/identity"
+            if [ ! -e "$id" ]; then
+                if [ -L "$id" ]; then fail "$user@$label: its template is missing ($(readlink "$id"))" "recreate the template, or rotate the login"
+                else fail "$user@$label: no key" "remove it with ssh-del, or provision it again with ssh-new"; fi
+                continue
+            fi
+            if [ ! -L "$id" ]; then
+                case "$(file_mode "$id")" in
+                    600|400) ;;
+                    *) fail "$user@$label: private key is readable by others ($(file_mode "$id"))" "chmod 600 '$id'" ;;
+                esac
+                if [ -f "$id.pub" ] && key_info "$id.pub" && [ "$KI_RANK" -ge 0 ] && [ "$KI_RANK" -lt 20 ]; then
+                    warnc "$user@$label: weak key ($KI_LABEL)" "ssh-user-rotate --upgrade $user@$label"
+                fi
+            fi
+            if [ -e "$ud/identity.next" ] || [ -e "$ud/.rotate.lock" ]; then
+                warnc "$user@$label: an identity rotation is unfinished" "run ssh-user-rotate $user@$label to resume or roll it back"
+            fi
+        done
+    done
+
+    for l in "$HOST_DIR"/*; do
+        [ -e "$l" ] || [ -L "$l" ] || continue
+        n=$(basename "$l")
+        if [ -L "$l" ]; then
+            N_NAMES=$((N_NAMES + 1))
+            t=$(basename "$(readlink "$l")")
+            if ! is_valid_uuid "$t" || [ ! -d "$UUID_DIR/$t" ]; then
+                fail "name $n points at a host that is gone" "remove it: rm '$l', or provision it again with ssh-new"
+            fi
+        elif [ -d "$l" ]; then
+            warnc "$n: hand-made entry; its key is used but the host is not pinned" "provision it properly with ssh-new"
+        fi
+    done
+
+    [ "$N_TRUSTED" -gt 0 ] && warnc "$N_TRUSTED host(s) still have a trusted.conf from the old design" "$REINSTALL"
+    [ "$N_STRAY" -gt 0 ] && warnc "$N_STRAY host(s) contain a stray link left by an older ssh-new (harmless)" "$REINSTALL"
+
+    legacy=0; stale=0
+    for l in "$KEY_DIR"/*; do
+        [ -e "$l" ] || [ -L "$l" ] || continue
+        n=$(basename "$l")
+        if [ "${#n}" -ne 64 ] || [ -n "${n//[0-9a-f]/}" ]; then legacy=$((legacy + 1)); continue; fi
+        t=$(basename "$(readlink "$l" 2>/dev/null)")
+        { is_valid_uuid "$t" && [ -d "$UUID_DIR/$t" ]; } || stale=$((stale + 1))
+    done
+    [ "$legacy" -gt 0 ] && warnc "$legacy host-key index entries use the old naming" "$REINSTALL"
+    [ "$stale" -gt 0 ] && fail "$stale host-key index entries point at hosts that are gone" "$REINSTALL"
+
+    first=""
+    for l in "$HOST_DIR"/*; do
+        [ -L "$l" ] || continue
+        ud=$(for x in "$l"/*/; do [ -d "$x" ] && [ ! -L "${x%/}" ] && echo "$x"; done | head -1)
+        [ -n "$ud" ] && { first="$(basename "$ud")@$(basename "$l")"; break; }
+    done
+    if [ -n "$first" ] && [ -f "$CFG" ]; then
+        shared=$(shared_identity_files "$CFG" "$first")
+        if [ -n "$shared" ]; then
+            warnc "your config lists keys for every host, so a provisioned host can be shown them: $(printf '%s\n' "$shared" | paste -sd ' ' -)" \
+                "list them through the switch instead: IdentityFile \"$BASE_DIR/conn/%C.k/<file>\""
+        fi
+    fi
+
+    ok "$N_HOSTS hosts, $N_NAMES names, $N_LOGINS logins"
+fi
+
+# --- summary --------------------------------------------------------------------
+echo ""
+if [ "$N_FAIL" -gt 0 ]; then
+    printf '%s%d problem(s)%s, %d warning(s).\n' "$C_FAIL" "$N_FAIL" "$C_OFF" "$N_WARN"
+    exit 1
+fi
+if [ "$N_WARN" -gt 0 ]; then
+    printf 'No problems; %d warning(s).\n' "$N_WARN"
+else
+    printf '%sAll good.%s\n' "$C_OK" "$C_OFF"
+fi
+exit 0

@@ -1,0 +1,204 @@
+#!/bin/bash
+# ssh-list — what is in the store: every provisioned host, its names, and
+# your key for each user on it. Read-only.
+set -u
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
+# shellcheck source=./_ssh-unique-key.inc.sh
+source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+# shellcheck source=./_validators.inc.sh
+source "${SCRIPT_DIR}/_validators.inc.sh"
+
+usage() {
+    cat <<'EOF'
+Usage: ssh-list [options] [host]
+
+Lists every provisioned host with its names and, for each user, your key
+type, its age, and anything that needs attention. With a host name, shows
+that host in detail, including its host-key fingerprints.
+
+Options:
+  --weak      Only logins whose key is weak (RSA under 3072 bits, DSA)
+  --json      One JSON object per host, for scripts
+  -V, --verbose   Enable verbose output
+  -h, --help      Show this help message
+  -v, --version   Show version information
+EOF
+    exit "${1:-0}"
+}
+
+WEAK_ONLY=0; JSON=0; POSITIONAL=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage 0 ;;
+        -v|--version) show_version ;;
+        -V|--verbose) VERBOSE=1; shift ;;
+        --weak) WEAK_ONLY=1; shift ;;
+        --json) JSON=1; shift ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) POSITIONAL+=("$1"); shift ;;
+    esac
+done
+[ "${#POSITIONAL[@]}" -le 1 ] || usage 1
+
+if [ ! -d "$UUID_DIR" ]; then
+    [ "$JSON" -eq 1 ] || echo "No provisioned hosts yet. Add one with: ssh-new <user>@<host>"
+    exit 0
+fi
+NOW=$(date +%s)
+
+# login_info DIR USER -> sets L_KEY L_AGE L_FP L_NOTES L_WEAK
+login_info() {
+    local id="$1/$2/identity" t
+    L_KEY="-"; L_AGE="-"; L_FP=""; L_NOTES=""; L_WEAK=0
+    if [ -L "$id" ]; then
+        t=$(basename "$(dirname "$(readlink "$id")")")
+        L_KEY="template:$t"
+        [ -e "$id" ] || L_NOTES="template missing"
+    elif [ ! -f "$id" ]; then
+        L_NOTES="no key"
+        return 0
+    fi
+    if [ -f "$id.pub" ] && key_info "$id.pub"; then
+        [ -L "$id" ] || L_KEY="$KI_LABEL"
+        L_FP="$KI_FP"
+        if [ "$KI_RANK" -ge 0 ] && [ "$KI_RANK" -lt 20 ]; then L_WEAK=1; L_NOTES="${L_NOTES:+$L_NOTES, }weak"; fi
+    elif [ ! -L "$id" ]; then
+        L_NOTES="${L_NOTES:+$L_NOTES, }no public key"
+    fi
+    if [ -f "$id" ] && [ ! -L "$id" ]; then
+        t=$(file_mtime "$id")
+        case "$t" in ''|*[!0-9]*) ;; *) L_AGE="$(( (NOW - t) / 86400 ))d" ;; esac
+    fi
+    if [ -e "$1/$2/identity.next" ] || [ -e "$1/$2/.rotate.lock" ]; then
+        L_NOTES="${L_NOTES:+$L_NOTES, }unfinished rotation"
+    fi
+    return 0
+}
+
+# Hosts, sorted by their first name; hosts without a name last.
+host_list() {
+    local d u n
+    for d in "$UUID_DIR"/*/; do
+        u=$(basename "$d")
+        is_valid_uuid "$u" || continue
+        n=$(host_names "$u" | head -1)
+        printf '%s\t%s\n' "${n:-~}" "$u"
+    done | sort | cut -f2
+}
+
+users_of() {
+    local d u
+    for d in "$1"/*/; do
+        [ -d "$d" ] || continue
+        [ -L "${d%/}" ] && continue        # a link, not a user (see nested_host_links)
+        u=$(basename "$d")
+        is_valid_user "$u" && printf '%s\n' "$u"
+    done
+}
+
+# --- One host in detail -----------------------------------------------------
+if [ "${#POSITIONAL[@]}" -eq 1 ]; then
+    NAME=$(validate_hostname "${POSITIONAL[0]}") || exit 1
+    LINK="$HOST_DIR/$NAME"
+    if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
+        echo "$NAME: a hand-made entry (no stored host keys, not pinned)."
+        for u in $(users_of "$LINK"); do login_info "$LINK" "$u"; printf '  %-12s %-14s %s\n' "$u" "$L_KEY" "$L_NOTES"; done
+        exit 0
+    fi
+    [ -L "$LINK" ] || err "$NAME is not a provisioned host."
+    U=$(basename "$(readlink "$LINK")")
+    D="$UUID_DIR/$U"
+    [ -d "$D" ] || err "$NAME points at a missing host directory."
+    echo "$NAME"
+    echo "  names:      $(host_names "$U" | paste -sd ' ' -)"
+    echo "  host id:    ${U:0:16}…"
+    if host_pin_current "$D"; then echo "  pinned:     yes"; else echo "  pinned:     NO (re-run ./install.sh)"; fi
+    echo "  host keys:"
+    TMPK=$(mktemp); trap 'rm -f "$TMPK"' EXIT
+    stored_host_keys "$D/known_host_keys" | while read -r t k; do
+        printf '%s %s\n' "$t" "$k" > "$TMPK"
+        ssh-keygen -l -f "$TMPK" 2>/dev/null | awk '{printf "    %-10s %s\n", $NF, $2}'
+    done
+    echo "  logins:"
+    for u in $(users_of "$D"); do
+        login_info "$D" "$u"
+        printf '    %-12s %-16s %6s  %-50s %s\n' "$u" "$L_KEY" "$L_AGE" "$L_FP" "$L_NOTES"
+    done
+    exit 0
+fi
+
+# --- Every host -------------------------------------------------------------
+[ "$JSON" -eq 1 ] || printf '%-34s %-12s %-16s %6s  %s\n' "HOST" "USER" "KEY" "AGE" "NOTES"
+SHOWN=0
+for U in $(host_list); do
+    D="$UUID_DIR/$U"
+    NAMES=$(host_names "$U")
+    FIRST=$(printf '%s\n' "$NAMES" | head -1)
+    COUNT=$(printf '%s\n' "$NAMES" | grep -c .)
+    HOST_NOTES=""
+    host_pin_current "$D" || HOST_NOTES="not pinned: re-run ./install.sh"
+    [ -n "$FIRST" ] || HOST_NOTES="${HOST_NOTES:+$HOST_NOTES, }no name points here"
+    LABEL="${FIRST:-(host ${U:0:8})}"
+    [ "$COUNT" -gt 1 ] && LABEL="$LABEL (+$((COUNT - 1)))"
+
+    if [ "$JSON" -eq 1 ]; then
+        out="{\"id\":\"$U\",\"names\":["
+        sep=""; while IFS= read -r n; do [ -n "$n" ] && out="$out$sep\"$(json_str "$n")\"" && sep=","; done <<< "$NAMES"
+        out="$out],\"pinned\":$(host_pin_current "$D" && echo true || echo false),\"logins\":["
+        sep=""; any=0
+        for u in $(users_of "$D"); do
+            login_info "$D" "$u"
+            [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+            any=1
+            out="$out$sep{\"user\":\"$(json_str "$u")\",\"key\":\"$(json_str "$L_KEY")\",\"fingerprint\":\"$L_FP\",\"age_days\":${L_AGE%d},\"weak\":$([ "$L_WEAK" -eq 1 ] && echo true || echo false),\"notes\":\"$(json_str "$L_NOTES")\"}"
+            sep=","
+        done
+        out="$out]}"
+        out=${out//\"age_days\":-,/\"age_days\":null,}
+        if [ "$WEAK_ONLY" -eq 0 ] || [ "$any" -eq 1 ]; then printf '%s\n' "$out"; fi
+        continue
+    fi
+
+    first_row=1
+    for u in $(users_of "$D"); do
+        login_info "$D" "$u"
+        [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+        notes="$L_NOTES"
+        if [ "$first_row" -eq 1 ]; then
+            [ -n "$HOST_NOTES" ] && notes="$HOST_NOTES${notes:+; $notes}"
+            printf '%-34s %-12s %-16s %6s  %s\n' "$LABEL" "$u" "$L_KEY" "$L_AGE" "$notes"
+            first_row=0
+        else
+            printf '%-34s %-12s %-16s %6s  %s\n' "" "$u" "$L_KEY" "$L_AGE" "$notes"
+        fi
+        SHOWN=$((SHOWN + 1))
+    done
+    if [ "$first_row" -eq 1 ] && [ "$WEAK_ONLY" -eq 0 ]; then
+        printf '%-34s %-12s %-16s %6s  %s\n' "$LABEL" "-" "-" "-" "${HOST_NOTES:+$HOST_NOTES, }no logins"
+    fi
+done
+
+# Hand-made entries: a directory under by-host/ instead of a link.
+for l in "$HOST_DIR"/*; do
+    [ -d "$l" ] && [ ! -L "$l" ] || continue
+    n=$(basename "$l")
+    is_valid_hostname "$n" || continue
+    for u in $(users_of "$l"); do
+        login_info "$l" "$u"
+        [ "$WEAK_ONLY" -eq 1 ] && [ "$L_WEAK" -eq 0 ] && continue
+        if [ "$JSON" -eq 1 ]; then
+            printf '{"id":null,"names":["%s"],"pinned":false,"hand_made":true,"logins":[{"user":"%s","key":"%s","fingerprint":"%s","notes":"%s"}]}\n' \
+                "$(json_str "$n")" "$(json_str "$u")" "$(json_str "$L_KEY")" "$L_FP" "$(json_str "$L_NOTES")"
+        else
+            printf '%-34s %-12s %-16s %6s  %s\n' "$n" "$u" "$L_KEY" "$L_AGE" "hand-made entry, not pinned${L_NOTES:+; $L_NOTES}"
+        fi
+    done
+done
+exit 0
