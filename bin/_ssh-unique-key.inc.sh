@@ -177,7 +177,14 @@ get_host_uuid_from_scan_data() {
     local BEST_KEY
     # Hash "<type> <base64>" — hostname column excluded so the identity is
     # derived purely from key material (stable across hostname/IP changes).
-    BEST_KEY=$(echo "$DATA" | awk '/ssh-ed25519/{k=$2" "$3} /ecdsa/{if(!k)k=$2" "$3} /ssh-rsa/{if(!k)k=$2" "$3} END{print k}')
+    # The key-type field is compared exactly: a pattern match anywhere in the
+    # line also hits other types that contain these names (sk-ssh-ed25519@…,
+    # sk-ecdsa-…, a future hybrid) and even the base64 data.
+    BEST_KEY=$(echo "$DATA" | awk '
+        $2 == "ssh-ed25519" { e = $2" "$3 }
+        $2 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { if (!c) c = $2" "$3 }
+        $2 == "ssh-rsa" { if (!r) r = $2" "$3 }
+        END { print (e ? e : (c ? c : r)) }')
     if [ -z "$BEST_KEY" ]; then err "No usable key found in scan data."; fi
     
     local HASH
@@ -203,7 +210,11 @@ get_key_hash() {
 
 get_best_key_type_from_scan_data() {
     local TYPE
-    TYPE=$(echo "$1" | awk '/ssh-ed25519/{e=1} /ecdsa/{c=1} /ssh-rsa/{r=1} END{if(e)print "ed25519"; else if(c)print "ecdsa"; else if(r)print "rsa"; else print "rsa"}')
+    TYPE=$(echo "$1" | awk '
+        $2 == "ssh-ed25519" { e = 1 }
+        $2 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { c = 1 }
+        $2 == "ssh-rsa" { r = 1 }
+        END { if (e) print "ed25519"; else if (c) print "ecdsa"; else print "rsa" }')
     debug "Best key type selected: $TYPE"
     echo "$TYPE"
 }

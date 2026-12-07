@@ -13,6 +13,7 @@
 #   fail_cmd         optional: a remote command containing this text fails
 #   extra_identity   optional: a key ssh also offers (models an IdentityFile
 #                    from the user's config, e.g. the old key)
+#   unreachable      optional: host names that do not answer, one per line
 #   log              every invocation's argv, one line each
 set -u
 : "${FAKE_REMOTE:?}"
@@ -32,6 +33,7 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         -v) VERBOSE=1; shift ;;
         -G) exit 0 ;;
+        -F) shift 2 ;;
         -i) IDENTITIES+=("$2"); shift 2 ;;
         -o)
             case "$2" in
@@ -44,6 +46,11 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+# Names listed in $FAKE_REMOTE/unreachable do not answer (a stale address).
+if [ -f "$FAKE_REMOTE/unreachable" ] && grep -qxF -- "${DEST#*@}" "$FAKE_REMOTE/unreachable"; then
+    echo "ssh: connect to host ${DEST#*@} port 22: Connection refused" >&2
+    exit 255
+fi
 if [ -z "$PIN" ] || ! grep -qF -- " $(cat "$FAKE_REMOTE/hostkey")" "$PIN"; then
     echo "Host key verification failed." >&2
     exit 255

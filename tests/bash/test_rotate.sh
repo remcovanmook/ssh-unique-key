@@ -289,6 +289,22 @@ else
     echo "  [SKIP] this OpenSSH has no ssh-mldsa44-ed25519: post-quantum rotation not tested"
 fi
 
+new_case "stored host keys in the old two-column format"
+add_host alpha.test a; add_user root rsa 2048
+awk '{print $2" "$3}' "$UUID_PATH/known_host_keys" > "$UUID_PATH/kh.tmp" && mv "$UUID_PATH/kh.tmp" "$UUID_PATH/known_host_keys"
+run root@alpha.test
+check "exit 0 (no false host-key mismatch)" [ "$STATUS" -eq 0 ]
+check "rotated" [ "$(keytype "$ID.pub")" = "ED25519" ]
+
+new_case "--all uses a host name that answers, not the first in sort order"
+add_host alpha.test a; add_user root rsa 2048
+ln -s "$UUID_PATH" "$STORE/by-host/aaa-stale.test"
+echo "aaa-stale.test" > "$FAKE_REMOTE/unreachable"
+run --all --yes --json
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "rotated through the name that answers" grep -q '"target":"root@alpha.test","status":"rotated"' <<<"$OUT"
+check "rotated" [ "$(keytype "$ID.pub")" = "ED25519" ]
+
 new_case "legacy <uuid> <user> form still works"
 add_host alpha.test a; add_user root rsa 2048
 run "$(basename "$UUID_PATH")" root
