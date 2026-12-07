@@ -164,7 +164,7 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 UUID(host) = sha256("<key-type> <base64-key>" of awk_pick_best_key(ssh-keyscan host))
 ```
 
-Where `awk_pick_best_key` picks in priority order: `ssh-ed25519`, `ecdsa-sha2-*`, `ssh-rsa`. The input to sha256 is `<key-type> <base64-key>` for the chosen key — the hostname column is stripped, so the identity is derived purely from key material.
+Where `awk_pick_best_key` picks in priority order: `ssh-ed25519`, `ecdsa-sha2-nistp{256,384,521}`, `ssh-rsa`, comparing the key-type field exactly. Other types (hardware-backed `sk-…@openssh.com`, the hybrid `ssh-mldsa44-ed25519`, anything newer) are stored and pinned like any key but never chosen for the UUID, so adding such a key to a host does not change its identity. (An earlier version matched these names anywhere in the line, which a type containing them, or the base64 data, could also match.) The input to sha256 is `<key-type> <base64-key>` for the chosen key — the hostname column is stripped, so the identity is derived purely from key material.
 
 **Properties:**
 
