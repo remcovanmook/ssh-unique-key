@@ -373,6 +373,10 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
     (ssh-copy-id's own check also offers every other key ssh has, so a
     working ordinary key made it skip the install silently; W15.
     Template keys keep ssh-copy-id's own check: they may need a touch.)
+    The copy fails or is interrupted → print the command that installs the
+    key by hand ("<type> <base64>" only, safe to paste) and stop before the
+    name is registered. Running ssh-new again finds the host and the key
+    installed, skips the copy and finishes. --no-connect prints the same.
 13. Symlink by-host/<host> → host-uuid/UUID
 14. index_host_keys: for each stored key, symlink
     by-key/<sha256("<type> <base64>")> → host-uuid/UUID
