@@ -171,6 +171,13 @@ list '../x'
 check "hostile name refused" [ "$STATUS" -ne 0 ]
 check "store untouched" [ "$(snapshot)" = "$before" ]
 
+new_case "doctor: a host config this ssh rejects (e.g. ssh-dss after OpenSSH 10)"
+add_host a alpha.test; add_login root ed25519
+printf 'Ciphers +no-such-cipher\n' >> "$HDIR/config"
+doctor
+check "fails" [ "$STATUS" -ne 0 ] && has_fail "alpha.test: this ssh rejects its config"
+check "names the bad option" grep -q "no-such-cipher" <<<"$OUT"
+
 new_case "the key ladder: ECDSA ranked by curve, as OpenSSH orders them"
 add_host a alpha.test
 add_login p384 ecdsa 384; add_login ed ed25519; add_login p256 ecdsa 256; add_login p521 ecdsa 521

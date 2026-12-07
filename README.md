@@ -99,7 +99,9 @@ ssh-new --template my-opk user@server.com
 ssh-new --legacy user@old-cisco-router
 ```
 
-This enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) for that one host only. Your global SSH config stays secure.
+This enables deprecated algorithms (SHA-1 key exchange, `ssh-rsa` host and user keys, CBC ciphers) for that one host only, and `ssh-new` uses them from its first connection, the host-key scan included. Only algorithms your OpenSSH still has are named: DSA, removed in OpenSSH 10, is left out. Your global SSH config stays secure.
+
+An old device often accepts only passwords. `ssh-new` then stops before changing anything and says what the server offers: enable key login on the device first (on many switches, a per-user authentication-type setting), then run it again.
 
 ### Example: move your logins to the strongest key each host takes
 

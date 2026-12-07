@@ -214,6 +214,13 @@ else
         [ "$badk" -eq 0 ] || fail "$label: $badk line(s) in known_host_keys are not host keys" "inspect '$d/known_host_keys'"
         host_pin_current "$d" || fail "$label: pin files missing or out of date, so the host is not verified" "$REINSTALL"
         [ -e "$d/trusted.conf" ] && N_TRUSTED=$((N_TRUSTED + 1))
+        # The host's own options must parse with this ssh: one it rejects
+        # (e.g. an old --legacy block naming ssh-dss, removed in OpenSSH 10)
+        # makes every connection to the host fail.
+        if [ -s "$d/config" ] && ! cfg_err=$(ssh -F "$d/config" -G sshuk-doctor.invalid 2>&1 >/dev/null </dev/null); then
+            fail "$label: this ssh rejects its config: $(printf '%s\n' "$cfg_err" | grep -v '^Note:' | head -1)" \
+                "ssh-conf <name> --remove <the option named>, then set it again with what this ssh supports"
+        fi
         if grep -q '^Match host %h exec "echo -e ' "$d/config" 2>/dev/null; then
             fail "$label: its --comment notice is built into a shell command in its config" "$REINSTALL (moves it into notice.txt)"
         fi
