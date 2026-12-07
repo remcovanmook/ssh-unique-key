@@ -158,5 +158,18 @@ done
 out=$(ssh-list -v 2>&1 </dev/null); st=$?
 check "ssh-list -v runs (verbose), not version" [ "$st" -eq 0 ] && ! grep -q "ssh-unique-key version" <<<"$out"
 
+CASE="ssh-new refuses a name that is a hand-made entry, before scanning"
+mkdir -p -m 700 "$K/by-host/hand.test/admin"
+ssh-keygen -q -t ed25519 -N "" -f "$K/by-host/hand.test/admin/identity"
+hosts_before=$(ls "$K/host-uuid" | sort)
+export FAKE_SCAN="$SANDBOX/scan"; : > "$FAKE_SCAN"
+out=$(PATH="$REPO_ROOT/tests/bash/stubs-keyscan:$PATH" ssh-new --no-connect admin@hand.test 2>&1 </dev/null); st=$?
+check "refused" [ "$st" -ne 0 ]
+check "says it is a hand-made entry and how to proceed" grep -q "made by hand" <<<"$out" && grep -q "mv '" <<<"$out"
+refute "scanned the host" [ -s "$FAKE_SCAN.args" ]
+check "no new host" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
+check "the hand-made entry is untouched" [ -d "$K/by-host/hand.test" ] && [ ! -L "$K/by-host/hand.test" ] && [ "$(ls "$K/by-host/hand.test")" = "admin" ]
+rm -rf "$K/by-host/hand.test"
+
 export HOME="$REAL_HOME" PATH="$REAL_PATH"
 exit "$rc"

@@ -198,6 +198,14 @@ else
     refute "doctor: no hybrid hint when this ssh cannot make one" grep -q "post-quantum" <<<"$OUT"
 fi
 
+new_case "doctor: a link an older ssh-new left inside a hand-made entry"
+add_host a alpha.test; add_login root ed25519
+mkdir -p -m 700 "$STORE/by-host/hand.test/admin"
+ln -s "$HDIR" "$STORE/by-host/hand.test/$(basename "$HDIR")"
+doctor
+check "still no failure" [ "$STATUS" -eq 0 ]
+check "warns about the link, naming the host" has_warn "hand.test: contains a link to host $(basename "$HDIR" | cut -c1-8)"
+
 new_case "list: empty store"
 list
 check "exit 0" [ "$STATUS" -eq 0 ]

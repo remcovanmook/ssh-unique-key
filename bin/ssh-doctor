@@ -275,7 +275,14 @@ else
                 fail "name $n points at a host that is gone" "remove it: rm '$l', or provision it again with ssh-new"
             fi
         elif [ -d "$l" ]; then
-            warnc "$n: hand-made entry; its key is used but the host is not pinned" "provision it properly with ssh-new"
+            warnc "$n: hand-made entry; its key is used but the host is not pinned" "move it out of the store, then provision it with ssh-new"
+            # Links an older ssh-new put inside it (a host provisioned under
+            # this name that therefore got no name).
+            for x in "$l"/*; do
+                [ -L "$x" ] && is_valid_uuid "$(basename "$x")" || continue
+                warnc "$n: contains a link to host $(basename "$x" | cut -c1-8) left by an older ssh-new; that host has no name" \
+                    "rm '$x', then decide which entry is right for $n"
+            done
         fi
     done
 
