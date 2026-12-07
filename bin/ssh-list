@@ -121,7 +121,7 @@ if [ "${#POSITIONAL[@]}" -eq 1 ]; then
     LINK="$HOST_DIR/$NAME"
     if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
         echo "$NAME: a hand-made entry (no stored host keys, not pinned)."
-        for u in $(users_of "$LINK"); do login_info "$LINK" "$u"; printf '  %-12s %-14s %s\n' "$u" "$L_KEY" "$L_NOTES"; done
+        for u in $(users_of "$LINK"); do login_info "$LINK" "$u"; printf '  %-12s %-16s %s\n' "$u" "$L_KEY" "$L_NOTES"; done
         exit 0
     fi
     [ -L "$LINK" ] || err "$NAME is not a provisioned host."
@@ -136,7 +136,7 @@ if [ "${#POSITIONAL[@]}" -eq 1 ]; then
     TMPK=$(mktemp); trap 'rm -f "$TMPK"' EXIT
     stored_host_keys "$D/known_host_keys" | while read -r t k; do
         printf '%s %s\n' "$t" "$k" > "$TMPK"
-        ssh-keygen -l -f "$TMPK" 2>/dev/null | awk '{printf "    %-10s %s\n", $NF, $2}'
+        ssh-keygen -l -f "$TMPK" 2>/dev/null | awk '{printf "    %-18s %s\n", $NF, $2}'
     done
     echo "  logins:"
     for u in $(users_of "$D"); do
