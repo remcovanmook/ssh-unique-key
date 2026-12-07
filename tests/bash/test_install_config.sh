@@ -212,7 +212,7 @@ for cmd in "$HOME"/bin/ssh-*; do
     [ "$name" = "ssh-ui" ] && continue          # starts a server; its path logic is separate
     out=$("$cmd" --help 2>&1 </dev/null)
     refute "$name cannot find its include files" grep -q "No such file or directory" <<<"$out"
-    [ "$name" = "ssh-template-rotate" ] || check "$name prints its usage" grep -qi "usage" <<<"$out"   # still a stub
+    check "$name prints its usage" grep -qi "usage" <<<"$out"
 done
 refute "include files linked onto PATH" ls "$HOME"/bin/_*
 

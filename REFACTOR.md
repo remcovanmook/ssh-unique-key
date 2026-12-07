@@ -353,7 +353,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > double; `tests/manual/rotation.md` is the real-host checklist.
 >
 > `ssh-rotate` (re-pinning a host whose *host* keys changed) has since been
-> rebuilt too (see "Host-key change" below). Still Phase 5: `ssh-template-rotate`.
+> rebuilt too (see "Host-key change" below), and `ssh-template-rotate` after it.
 
 ---
 
@@ -364,7 +364,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 ### Tasks (Phase 5)
 
 1. ~~**Rebuild [`ssh-rotate`](bin/ssh-rotate)**~~ *Done ahead of the phase (see "Host-key change" above).*
-2. **Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)** using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
+2. ~~**Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)**~~ *Done: all-or-nothing rotation with a journal (ARCHITECTURE.md §7).* using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
 3. **Audit every script for `set -e` correctness.** Pipelines, `read` inside `while`, `grep | true`. Verify each script's intended behaviour on partial failures.
 4. *`ssh-conf` done (exact, case-insensitive keyword match in awk; value checked by `ssh -G` before an atomic write).* **Replace `sed -i.bak` patterns with structured config helpers.** `config-set <file> <key> <value>` that reads → parses → writes atomically. Defeats the regex-escape minefield in [`ssh-conf`](bin/ssh-conf).
 5. **Convert `cat file | while read l` to `while read l < file`.** Avoids subshell-variable-scoping pitfall.
