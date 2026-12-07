@@ -77,11 +77,11 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 
 | Command | Description |
 | :--- | :--- |
-| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-rotate`). If the key cannot be copied (no working key or password, or Ctrl-C), it prints the one command to run on the server, then `ssh-new user@host` again finishes the setup. |
+| `ssh-new` | Scan host, create identity, generate keys, deploy, and connect. Follows your ssh config to reach the host, including a non-default `Port`, `HostName`, and `ProxyJump`/`ProxyCommand` (OpenSSH 8.5+). Refuses if a known host's keys changed (see `ssh-host-rotate`). If the key cannot be copied (no working key or password, or Ctrl-C), it prints the one command to run on the server, then `ssh-new user@host` again finishes the setup. |
 | `ssh-del` | Remove your key for `user@host` from the server's `authorized_keys`, then delete it locally. When it was the last login on the host, the host is forgotten too. `--keep-remote` deletes locally only. |
 | `ssh-conf` | Show, set or remove a host's own SSH options: `ssh-conf myhost Port 2222`, `ssh-conf myhost LocalForward 8080 localhost:80`, `ssh-conf myhost --remove Port`. Checked with ssh before it is written; cannot loosen the host-key pin. |
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
-| `ssh-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. |
+| `ssh-host-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. `--accept-added` takes keys a server only gained (e.g. a new algorithm after an upgrade) without a prompt: it learns them over a login verified with the stored keys, where the server proves it holds each one. |
 | `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts, including the post-quantum hybrid `ssh-mldsa44-ed25519` where both your OpenSSH and the server support it. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. `--host`/`--all` ask before rotating (or take `--yes`). |
 | `ssh-template-rotate` | Replace a template's keys on every server whose logins use it, all or nothing: the old key is removed only after every server accepted the new one. `--dry-run` lists the logins. Hardware-key and OpenPubKey templates are refreshed differently (new key or new sign-in). |
 | `ssh-backup` | Archive the key store, encrypted with GnuPG (passphrase, or `--recipient` for a GnuPG key). Plaintext only with an explicit `--no-encrypt`. The file is private (0600) and never overwrites an existing one. |
@@ -175,9 +175,10 @@ A compromised key on Server A gives the attacker access to Server A only. The ke
 When a server's keys change for a legitimate reason (reinstalled, keys regenerated), check the new fingerprint with the server itself — its console, your provider's dashboard, or its administrator — and accept it:
 
 ```bash
-ssh-rotate --dry-run myserver            # show old and new fingerprints
-ssh-rotate myserver                      # confirm by typing the host name
-ssh-rotate --expect SHA256:… myserver    # or: accept only this verified key
+ssh-host-rotate --dry-run myserver            # show old and new fingerprints
+ssh-host-rotate myserver                      # confirm by typing the host name
+ssh-host-rotate --expect SHA256:… myserver    # or: accept only this verified key
+ssh-host-rotate --accept-added myserver       # the server only gained keys: learn them, proven
 ```
 
 Your keys for each user on the host are kept, and every name that points at the host moves with it.

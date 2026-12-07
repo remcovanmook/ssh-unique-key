@@ -129,10 +129,10 @@ ssh-keygen -q -t ed25519 -N "" -f "$S/hk_T"
 out=$(ssh-new "$ME@target.test" 2>&1 </dev/null); st=$?
 check "exit non-zero" [ "$st" -ne 0 ]
 check "says the keys changed" grep -q "Host keys have changed" <<<"$out"
-check "points at ssh-rotate" grep -q "ssh-rotate target.test" <<<"$out"
+check "points at ssh-host-rotate" grep -q "ssh-host-rotate target.test" <<<"$out"
 
-CASE="ssh-rotate accepts the new key through the jump host"
-out=$(ssh-rotate --expect "$(fp "$S/hk_T.pub")" target.test 2>&1 </dev/null); st=$?
+CASE="ssh-host-rotate accepts the new key through the jump host"
+out=$(ssh-host-rotate --expect "$(fp "$S/hk_T.pub")" target.test 2>&1 </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
 check "scanned via the jump host" grep -q "via proxyjump jump.test" <<<"$out"
 out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@target.test" 'echo LOGGED-IN' 2>&1 </dev/null)

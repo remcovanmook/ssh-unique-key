@@ -1,5 +1,5 @@
 #!/bin/bash
-# ssh-rotate: accepting new host keys for a provisioned host. ssh-keyscan is
+# ssh-host-rotate: accepting new host keys for a provisioned host. ssh-keyscan is
 # replaced by a test double (tests/bash/stubs-keyscan); everything else —
 # ssh -G, ssh-keygen, the store helpers — is real. No network.
 #
@@ -7,7 +7,7 @@
 # lives in test_conn_lookup.sh.
 set -u
 REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
-ROTATE="$REPO_ROOT/bin/ssh-rotate"
+ROTATE="$REPO_ROOT/bin/ssh-host-rotate"
 REAL_HOME="$HOME"
 SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/sshuk-rh.XXXXXX")
 trap 'rm -rf "$SANDBOX"' EXIT
