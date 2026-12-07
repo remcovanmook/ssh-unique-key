@@ -57,6 +57,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
 - **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. Rebuilt in Phase 5.
+- **W10: `ssh-user-rotate` could lock the user out.** *(Resolved by the rotation rebuild; see §7.)* The original kept the new key in a temp file deleted on exit, removed the old key from the host before the local swap, and "verified" the new key with a login that the old key (offered through the user's own config) could satisfy. It also relied on `ssh-copy-id`, which skips installation when an offered key already logs in.
 
 ---
 
@@ -105,6 +106,8 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 │       └── <user>/                     0700  one per remote username
 │           ├── identity                0600  private key OR symlink → templates/<name>/...
 │           ├── identity.pub            0644  public key OR symlink (optional for cert-only)
+│           ├── identity.next[.pub]     0600  transient; a rotation in flight (see §7)
+│           ├── .rotate.lock/           0700  transient; holds the rotating process's pid
 │           └── identity-cert.pub       0644  OPK certificate symlink (OPK templates only)
 ├── by-key/                             0700  index by base64 host key
 │   └── <base64>/ → ../host-uuid/<sha256>     symlink; key includes "/" → nested dirs
@@ -194,7 +197,7 @@ The `by-key/<key>/` directory exists *only* if `ssh-new` previously stored `<key
 This is the single most important invariant in the design. If anything ever causes `by-key/<wrong-key>/trusted.conf` to exist for a host whose key has changed, the safety argument collapses. Currently enforced by:
 
 1. `by-key/<base64>` is only created/refreshed by `ssh-new` after a successful scan-vs-stored diff.
-2. `ssh-rotate` (when fixed; see W9) is the only path that updates `by-key/` symlinks for an existing host.
+2. `ssh-rotate` (when fixed; see W9) is the only path that updates `by-key/` symlinks for an existing host. (`ssh-user-rotate` rotates *identity* keys and never touches `by-key/` or `known_host_keys`.)
 
 ### Precedence
 
@@ -251,6 +254,51 @@ This is the single most important invariant in the design. If anything ever caus
 5. Authenticate with the unique per-host key
 ```
 
+### `ssh-user-rotate <user@host> | --host <host> | --all`
+
+Rotates identity keys to the strongest type the host accepts. Bulk modes are a sequential loop over the single-identity procedure below; one identity's failure does not stop the rest, and the exit status is non-zero if any failed. `--upgrade` restricts the run to identities that would move to a stronger type, `--older-than <days>` to old keys, and `--dry-run` reports the plan without changing anything.
+
+**Strength ladder** (one table, `new_key_rank` in the script): ed25519 > ecdsa > rsa ≥ 3072 > smaller rsa > dsa. A rotation never moves down the ladder. Template-linked identities (symlinks) and hardware-backed keys are skipped — those belong to `ssh-template-rotate`.
+
+```text
+ 1. Resolve host → UUID via by-host (basename of the link, validated as a UUID)
+ 2. Skip template-linked / hardware-backed identities; apply --older-than
+ 3. Build a private pin file from host-uuid/UUID/known_host_keys. Every
+    connection below uses it with StrictHostKeyChecking=yes, HostKeyAlias,
+    GlobalKnownHostsFile=/dev/null, BatchMode=yes, ControlPath=none
+ 4. Probe (unauthenticated): read the host's server-sig-algs. Host-key
+    mismatch → ABORT this host. No extension → fall back to host-key types.
+    The probe is only a HINT for ordering candidates
+ 5. Candidates = accepted types not weaker than the current key (strictly
+    stronger with --upgrade), strongest first, current type last
+ 6. Prove the current key still logs in (else abort; nothing changed)
+ 7. For each candidate:
+      a. ssh-keygen → <user>/identity.next   (durable BEFORE the remote is touched)
+      b. Install identity.next.pub on the host, authenticating with the old key
+      c. Log in with identity.next. Success requires exit 0, the marker on
+         stdout, AND ssh's "Server accepts key" line naming the new key's
+         fingerprint — a login that succeeded through any other key
+         (e.g. the old one, offered via the user's config) does not count
+      d. On failure: remove the candidate from the host, delete it, next rung
+ 8. Remove the old key from the host, authenticating with the new one. The
+    remote step refuses to write a result that lacks the new key
+ 9. rename identity.next → identity, then identity.next.pub → identity.pub
+10. log_event rotate-key
+```
+
+**The invariant:** the old key is removed from the host only after a login positively attributed to the new key, and the new private key is on disk before the host ever learns its public half. There is no point at which a crash leaves the host accepting only a key we no longer hold.
+
+**Recovery.** State is the files themselves, so the next run decides without a journal:
+
+- `identity.next` present and it logs in → continue from step 8.
+- `identity.next` present, only `identity` logs in → discard it, start over.
+- Neither logs in → keep both, report, change nothing.
+- `identity.next.pub` alone (crash between the two renames) → finish the rename, but only if it matches the private key now in `identity`.
+
+**Remote commands** are two constants in the script (add a line; remove a line while keeping another), run as `exec sh -c '<constant>'`. Key material is sent on stdin and matched with `grep -F`; nothing is interpolated into a command string. `ssh-copy-id` is not used here: it has no removal counterpart, and it silently skips installation when any offered key already logs in — which during a rotation the old key always does.
+
+**Failure to remove the old key** (step 8) still completes the local swap — the new key works — but is reported as `partial` with the old key's fingerprint and a non-zero exit, because an old key left authorized defeats the purpose of rotating.
+
 ### `ssh-del [user@]host`
 
 ```text
@@ -300,7 +348,9 @@ The web UI is **stdlib-only Python** (post-refactor) plus **vendored JavaScript*
 | `/api/templates` | GET / POST | List / create templates |
 | `/api/templates/<name>` | DELETE | Remove template |
 | `/api/history` | GET | Read `history.jsonl` (last N) |
-| `/api/user/rotate` | POST | Shell out to `ssh-user-rotate --json` |
+| `/api/user/rotate` | POST | Shell out to `ssh-user-rotate <uuid> <user>` |
+| `/api/rotate/plan` | GET | Shell out to `ssh-user-rotate --all --upgrade --dry-run --json` |
+| `/api/rotate/upgrade` | POST | Shell out to `ssh-user-rotate --all --upgrade --json` |
 | `/api/user/delete` | POST | Shell out to `ssh-del --force --json` |
 | `/api/deploy` | POST | Shell out to `ssh-copy-id` (no in-Python ssh-copy-id path) |
 | `/ws` | GET (Upgrade) | WebSocket for PTY-backed flows |
@@ -340,6 +390,7 @@ Every place untrusted data enters the system. Post-refactor, every entry goes th
 | 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints |
 | 9 | Inbound URL `?token=...` | `hmac.compare_digest` | |
 | 10 | `ssh-keyscan` output | `awk` + `sort` | Untrusted from a network MITM perspective; pinned on second use |
+| 12 | `ssh -v` output during rotation (`server-sig-algs`, "Server accepts key") | pattern-matched against fixed strings and our own fingerprint | Fail-closed: an unparseable line aborts the rotation with the old key intact; never interpolated |
 | 11 | `opkssh` stdout/stderr | not parsed; only side-effect on `identity-cert.pub` is checked via `check_cert_validity` | |
 
 ### Static asset supply chain (W5 fix)

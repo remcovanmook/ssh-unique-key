@@ -1,0 +1,281 @@
+#!/bin/bash
+# ssh-user-rotate: safety and selection behaviour, run against the ssh test
+# double in tests/bash/stubs (no network). Real ssh-keygen is used throughout.
+#
+# The cases that matter most are the lockout ones: the old key must never be
+# removed from the host unless a login was positively attributed to the new
+# key, and an interrupted run must always be recoverable.
+set -u
+REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+ROTATE="$REPO_ROOT/bin/ssh-user-rotate"
+REAL_HOME="$HOME"
+
+SANDBOX=$(mktemp -d "${TMPDIR:-/tmp}/sshuk-test.XXXXXX")
+trap 'rm -rf "$SANDBOX"' EXIT
+export PATH="$REPO_ROOT/tests/bash/stubs:$PATH"
+
+rc=0
+CASE=""
+fail() { echo "  FAIL [$CASE] $*" >&2; rc=1; }
+check() { # check DESCRIPTION COMMAND...
+    local what="$1"; shift
+    "$@" >/dev/null 2>&1 || fail "$what"
+}
+refute() {
+    local what="$1"; shift
+    if "$@" >/dev/null 2>&1; then fail "$what"; fi
+}
+
+blob() { awk 'NR==1 {print $1" "$2}' "$1"; }
+fp() { ssh-keygen -l -f "$1" | awk '{print $2}'; }
+keytype() { ssh-keygen -l -f "$1" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p'; }
+remote_has() { grep -qF -- "$(blob "$1")" "$FAKE_REMOTE/home/.ssh/authorized_keys"; }
+pair_matches() { [ "$(ssh-keygen -y -f "$1" | awk '{print $1" "$2}')" = "$(blob "$1.pub")" ]; }
+
+N=0
+# new_case NAME — fresh local store ($HOME) and fresh fake remote.
+new_case() {
+    CASE="$1"; N=$((N + 1))
+    export HOME="$SANDBOX/$N/home"
+    export FAKE_REMOTE="$SANDBOX/$N/remote"
+    STORE="$HOME/.ssh/unique_keys"
+    mkdir -p "$STORE/host-uuid" "$STORE/by-host" "$FAKE_REMOTE/home/.ssh"
+    : > "$FAKE_REMOTE/log"
+    echo "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256" > "$FAKE_REMOTE/sigalgs"
+}
+
+# add_host HOST UUID_CHAR — host with its own host key; sets UUID_PATH.
+add_host() {
+    local host="$1" uuid
+    uuid=$(printf "%064d" 0 | tr 0 "$2")
+    UUID_PATH="$STORE/host-uuid/$uuid"
+    mkdir -p "$UUID_PATH"
+    ssh-keygen -q -t ed25519 -N "" -f "$FAKE_REMOTE/hostkey_$host"
+    blob "$FAKE_REMOTE/hostkey_$host.pub" > "$FAKE_REMOTE/hostkey"
+    echo "$host $(cat "$FAKE_REMOTE/hostkey")" > "$UUID_PATH/known_host_keys"
+    ln -s "$UUID_PATH" "$STORE/by-host/$host"
+}
+
+# add_user USER TYPE [BITS] — identity under UUID_PATH, authorized remotely.
+add_user() {
+    local dir="$UUID_PATH/$1"
+    mkdir -p "$dir"
+    if [ -n "${3:-}" ]; then
+        ssh-keygen -q -t "$2" -b "$3" -N "" -C "$1@test" -f "$dir/identity"
+    else
+        ssh-keygen -q -t "$2" -N "" -C "$1@test" -f "$dir/identity"
+    fi
+    # Deliberately no trailing newline after the last line.
+    printf 'ssh-ed25519 AAAAUNRELATED someone@else\n%s' "$(cat "$dir/identity.pub")" \
+        >> "$FAKE_REMOTE/home/.ssh/authorized_keys"
+    ID="$dir/identity"
+    cp "$ID.pub" "$SANDBOX/$N/old.pub"
+    OLD="$SANDBOX/$N/old.pub"
+}
+
+run() { OUT=$("$ROTATE" "$@" 2>"$SANDBOX/$N/stderr"); STATUS=$?; }
+
+# ---------------------------------------------------------------------------
+new_case "upgrade rsa-2048 to ed25519"
+add_host alpha.test a; add_user root rsa 2048
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "identity is now ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+check "private and public match" pair_matches "$ID"
+check "new key authorized on host" remote_has "$ID.pub"
+refute "old key still authorized on host" remote_has "$OLD"
+check "unrelated authorized_keys line kept" grep -qF "AAAAUNRELATED" "$FAKE_REMOTE/home/.ssh/authorized_keys"
+check "each key on its own line" [ "$(wc -l < "$FAKE_REMOTE/home/.ssh/authorized_keys")" -eq 2 ]
+refute "identity.next left behind" [ -e "$ID.next" ]
+refute "lock left behind" [ -e "$(dirname "$ID")/.rotate.lock" ]
+check "key comment preserved" grep -q "root@test" "$ID.pub"
+check "private key is 0600" [ "$(ls -l "$ID" | cut -c1-10)" = "-rw-------" ]
+check "history entry written" grep -q "rotate-key|root@alpha.test|rsa-2048 -> ed25519" "$STORE/history.log"
+# (-G lines are the local option-support check, not connections.)
+refute "an unpinned connection was made" grep -v -e "StrictHostKeyChecking=yes" -e " -G " "$FAKE_REMOTE/log"
+
+new_case "--upgrade skips a key already at the strongest type"
+add_host alpha.test a; add_user root ed25519
+run --upgrade root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "reported skipped" grep -q "^skipped" <<<"$OUT"
+check "key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+
+new_case "rotation without --upgrade replaces a same-strength key"
+add_host alpha.test a; add_user root ed25519
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+refute "key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+refute "old key still authorized" remote_has "$OLD"
+
+new_case "--dry-run changes nothing"
+add_host alpha.test a; add_user root rsa 2048
+cp "$FAKE_REMOTE/home/.ssh/authorized_keys" "$SANDBOX/$N/ak.before"
+run --dry-run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "reports planned upgrade to ed25519" grep -q "^planned.*rsa-2048.*ed25519.*would upgrade" <<<"$OUT"
+check "local key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+check "remote unchanged" cmp -s "$FAKE_REMOTE/home/.ssh/authorized_keys" "$SANDBOX/$N/ak.before"
+refute "identity.next created" [ -e "$ID.next" ]
+
+new_case "falls back a rung when the host rejects the advertised type"
+add_host alpha.test a; add_user root rsa 2048
+echo "ED25519" > "$FAKE_REMOTE/reject_types"
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "identity is now ecdsa" [ "$(keytype "$ID.pub")" = "ECDSA" ]
+check "new key authorized" remote_has "$ID.pub"
+refute "old key still authorized" remote_has "$OLD"
+refute "rejected ed25519 key left on host" grep -q "^ssh-ed25519 AAAAC3" "$FAKE_REMOTE/home/.ssh/authorized_keys"
+
+new_case "a login that succeeds via the OLD key does not count as verification"
+add_host alpha.test a; add_user root rsa 2048
+fp "$ID.pub" > "$FAKE_REMOTE/accept_only_fp"      # host will only ever accept the old key
+echo "$ID" > "$FAKE_REMOTE/extra_identity"         # and ssh offers it alongside the new one
+cp "$FAKE_REMOTE/home/.ssh/authorized_keys" "$SANDBOX/$N/ak.before"
+run root@alpha.test
+check "exit non-zero" [ "$STATUS" -ne 0 ]
+check "reported failed" grep -q "^failed" <<<"$OUT"
+check "local key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+check "old key still authorized" remote_has "$OLD"
+check "no candidate keys left on host" [ "$(sort "$FAKE_REMOTE/home/.ssh/authorized_keys")" = "$(sort "$SANDBOX/$N/ak.before")" ]
+refute "identity.next left behind" [ -e "$ID.next" ]
+
+new_case "host key mismatch aborts before anything changes"
+add_host alpha.test a; add_user root rsa 2048
+echo "ssh-ed25519 AAAAIMPOSTOR" > "$FAKE_REMOTE/hostkey"
+run root@alpha.test
+check "exit non-zero" [ "$STATUS" -ne 0 ]
+check "reports mismatch" grep -q "HOST KEY MISMATCH" <<<"$OUT"
+check "local key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+refute "identity.next created" [ -e "$ID.next" ]
+
+new_case "failure to remove the old key is reported, not hidden"
+add_host alpha.test a; add_user root rsa 2048
+echo "grep -vF" > "$FAKE_REMOTE/fail_cmd"
+run root@alpha.test
+check "exit non-zero" [ "$STATUS" -ne 0 ]
+check "reported partial" grep -q "^partial.*STILL AUTHORIZED" <<<"$OUT"
+check "local key is the new one" [ "$(keytype "$ID.pub")" = "ED25519" ]
+check "new key authorized" remote_has "$ID.pub"
+check "private and public match" pair_matches "$ID"
+
+new_case "resume: new key already installed, old not yet removed"
+add_host alpha.test a; add_user root rsa 2048
+ssh-keygen -q -t ed25519 -N "" -f "$ID.next"
+printf '\n%s\n' "$(cat "$ID.next.pub")" >> "$FAKE_REMOTE/home/.ssh/authorized_keys"
+cp "$ID.next.pub" "$SANDBOX/$N/next.pub"
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "the interrupted key was adopted" [ "$(blob "$ID.pub")" = "$(blob "$SANDBOX/$N/next.pub")" ]
+check "private and public match" pair_matches "$ID"
+refute "old key still authorized" remote_has "$OLD"
+refute "identity.next left behind" [ -e "$ID.next" ]
+
+new_case "resume: new key never installed is discarded, rotation restarts"
+add_host alpha.test a; add_user root rsa 2048
+ssh-keygen -q -t ed25519 -N "" -f "$ID.next"
+cp "$ID.next.pub" "$SANDBOX/$N/next.pub"
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+refute "stale identity.next was adopted" [ "$(blob "$ID.pub")" = "$(blob "$SANDBOX/$N/next.pub")" ]
+check "new key authorized" remote_has "$ID.pub"
+refute "old key still authorized" remote_has "$OLD"
+
+new_case "resume: neither key works, both are kept"
+add_host alpha.test a; add_user root rsa 2048
+ssh-keygen -q -t ed25519 -N "" -f "$ID.next"
+: > "$FAKE_REMOTE/home/.ssh/authorized_keys"
+run root@alpha.test
+check "exit non-zero" [ "$STATUS" -ne 0 ]
+check "identity kept" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+check "identity.next kept" [ -f "$ID.next" ]
+
+new_case "interrupted local swap is completed"
+add_host alpha.test a; add_user root ed25519
+ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/new"
+echo "$(cat "$SANDBOX/$N/new.pub")" > "$FAKE_REMOTE/home/.ssh/authorized_keys"
+mv "$SANDBOX/$N/new" "$ID"                      # private renamed ...
+cp "$SANDBOX/$N/new.pub" "$ID.next.pub"         # ... crash before the public one
+run --upgrade root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "private and public match" pair_matches "$ID"
+refute "identity.next.pub left behind" [ -e "$ID.next.pub" ]
+
+new_case "stray identity.next.pub that does not match is not adopted"
+add_host alpha.test a; add_user root ed25519
+ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/stray"
+cp "$SANDBOX/$N/stray.pub" "$ID.next.pub"
+run --upgrade root@alpha.test
+check "public key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+refute "stray file left behind" [ -e "$ID.next.pub" ]
+
+new_case "template-linked identities are skipped"
+add_host alpha.test a; add_user root ed25519
+mkdir -p "$STORE/templates/yubi"
+mv "$ID" "$STORE/templates/yubi/id_ed25519"
+ln -s "../../../templates/yubi/id_ed25519" "$ID"
+run root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "reported skipped" grep -q "^skipped.*template-linked" <<<"$OUT"
+check "symlink untouched" [ -L "$ID" ]
+
+new_case "--older-than skips fresh keys"
+add_host alpha.test a; add_user root rsa 2048
+run --older-than 30 root@alpha.test
+check "reported skipped" grep -q "^skipped.*not older than 30 days" <<<"$OUT"
+check "key unchanged" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
+
+new_case "--host --upgrade --json across several users"
+add_host alpha.test a
+add_user root rsa 2048; WEAK="$ID"
+add_user deploy ed25519; STRONG="$ID"; cp "$STRONG.pub" "$SANDBOX/$N/strong.pub"
+run --host alpha.test --upgrade --json
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "every stdout line is JSON" python3 -c 'import json,sys; [json.loads(l) for l in sys.stdin]' <<<"$OUT"
+check "summary counts" [ "$(tail -1 <<<"$OUT")" = '{"ok":true,"rotated":1,"partial":0,"skipped":1,"planned":0,"failed":0}' ]
+check "weak key upgraded" [ "$(keytype "$WEAK.pub")" = "ED25519" ]
+check "strong key untouched" [ "$(blob "$STRONG.pub")" = "$(blob "$SANDBOX/$N/strong.pub")" ]
+
+new_case "--all continues past a failing host"
+add_host alpha.test a; add_user root rsa 2048; GOOD="$ID"
+GOOD_REMOTE_HOSTKEY=$(cat "$FAKE_REMOTE/hostkey")
+add_host beta.test b; add_user root rsa 2048
+# The fake remote presents alpha's key, so beta fails pinning.
+echo "$GOOD_REMOTE_HOSTKEY" > "$FAKE_REMOTE/hostkey"
+run --all --json
+check "exit non-zero" [ "$STATUS" -ne 0 ]
+check "summary counts" [ "$(tail -1 <<<"$OUT")" = '{"ok":false,"rotated":1,"partial":0,"skipped":0,"planned":0,"failed":1}' ]
+check "healthy host rotated" [ "$(keytype "$GOOD.pub")" = "ED25519" ]
+
+new_case "legacy <uuid> <user> form still works"
+add_host alpha.test a; add_user root rsa 2048
+run "$(basename "$UUID_PATH")" root
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "identity is now ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+
+new_case "hostile arguments are rejected before any connection"
+add_host alpha.test a; add_user root rsa 2048
+for bad in 'root@alpha.test;id' '-oProxyCommand=x@alpha.test' 'root@../alpha' 'ro ot@alpha.test' \
+    '..@alpha.test' 'root@..' 'root@-alpha.test' $'root@alpha.test\nx' ''; do
+    run "$bad"
+    check "rejects '$bad'" [ "$STATUS" -ne 0 ]
+done
+run --host '../alpha.test'
+check "rejects path-like --host" [ "$STATUS" -ne 0 ]
+run --older-than 3x --all
+check "rejects non-numeric --older-than" [ "$STATUS" -ne 0 ]
+check "no connection was attempted" [ ! -s "$FAKE_REMOTE/log" ]
+
+new_case "remote remove refuses to drop the key it must keep"
+mkdir -p "$SANDBOX/$N/h/.ssh"
+AK="$SANDBOX/$N/h/.ssh/authorized_keys"
+printf 'ssh-rsa AAAAOLD old\n' > "$AK"
+eval "$(grep '^REMOTE_REMOVE=' "$ROTATE")"
+printf 'ssh-rsa AAAAOLD\nssh-ed25519 AAAANEW\n' | HOME="$SANDBOX/$N/h" sh -c "$REMOTE_REMOVE"
+check "exit 3" [ "$?" -eq 3 ]
+check "authorized_keys untouched" grep -q "AAAAOLD" "$AK"
+refute "temp file left behind" ls "$AK".rotate.*
+
+export HOME="$REAL_HOME"
+exit "$rc"

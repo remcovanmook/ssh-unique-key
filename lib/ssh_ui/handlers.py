@@ -118,6 +118,34 @@ def api_user_rotate(req):
     return _json({"ok": ok, "output": output}, 200 if ok else 500)
 
 
+def _bulk_rotation(*flags):
+    """Run ssh-user-rotate over every identity; one JSON object per line."""
+    result = run_cli("ssh-user-rotate", "--all", "--upgrade", "--json", *flags,
+                     timeout=3600)
+    items, summary = [], None
+    for line in result["stdout"].splitlines():
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and "target" in obj:
+            items.append(obj)
+        elif isinstance(obj, dict):
+            summary = obj
+    if summary is None:
+        return _err("rotation produced no summary: " + result["stderr"][-2000:], 500)
+    return _json({"ok": bool(summary.get("ok")), "items": items,
+                  "summary": summary, "log": result["stderr"]})
+
+
+def api_rotate_plan(_req):
+    return _bulk_rotation("--dry-run")
+
+
+def api_rotate_upgrade(_req):
+    return _bulk_rotation()
+
+
 def api_user_delete(req):
     try:
         uuid, user = _validated_uuid_user(req)

@@ -213,6 +213,26 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
+## Identity-key rotation engine (landed ahead of Phase 5)
+
+> **Status: COMPLETE (2026-12-07, branch `feat/key-rotation`).** `ssh-user-rotate`
+> is rebuilt as the rotation engine: single identity, per host (`--host`), or
+> everything (`--all`), moving each key to the strongest type the host accepts,
+> with `--upgrade`, `--older-than`, `--dry-run` and `--json`. Design and
+> invariants: [ARCHITECTURE.md §7](ARCHITECTURE.md#7-control-flow-per-operation); closes W10.
+> It was pulled forward because the shipped script had a lockout window.
+>
+> Landed with it, ahead of their phases: `bin/_validators.inc.sh` (the Phase 2
+> bash twin, with the functions rotation needs; both twins now also reject a
+> leading `-` and the names `.`/`..`), and `--json` on this one script (Phase 4
+> convention). `tests/bash/test_rotate.sh` runs the engine against an ssh test
+> double; `tests/manual/rotation.md` is the real-host checklist.
+>
+> Still Phase 5: `ssh-rotate` (re-pinning a host whose *host* keys changed) and
+> `ssh-template-rotate`.
+
+---
+
 ## Phase 5 — Bash cleanup and rotation rebuild (~1 week)
 
 **Goal:** every bash script is consistent, lint-clean, and tested.

@@ -4,9 +4,10 @@
 # them). Rather than ship broken code, it is disabled until it is rebuilt
 # from scratch in REFACTOR.md Phase 5.
 #
-# To rotate a single user's key on a host, use ssh-user-rotate.
+# This command is reserved for re-pinning a host whose own host keys changed.
+# To rotate your identity keys (one, per host, or all), use ssh-user-rotate.
 set -e
 echo "ssh-rotate is not available: the shipped implementation was broken and" >&2
 echo "has been removed. It will be rebuilt in refactor Phase 5 (see REFACTOR.md)." >&2
-echo "To rotate one user's key on a host, use: ssh-user-rotate <uuid> <user>" >&2
+echo "To rotate identity keys, use: ssh-user-rotate <user@host> | --host <host> | --all" >&2
 exit 1

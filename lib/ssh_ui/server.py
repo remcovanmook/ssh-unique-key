@@ -77,6 +77,8 @@ ROUTES = [
      handlers.api_template_delete),
     ("GET", re.compile(r"^/api/history$"), handlers.api_history),
     ("POST", re.compile(r"^/api/user/rotate$"), handlers.api_user_rotate),
+    ("GET", re.compile(r"^/api/rotate/plan$"), handlers.api_rotate_plan),
+    ("POST", re.compile(r"^/api/rotate/upgrade$"), handlers.api_rotate_upgrade),
     ("POST", re.compile(r"^/api/user/delete$"), handlers.api_user_delete),
     ("POST", re.compile(r"^/api/deploy$"), handlers.api_deploy),
 ]
