@@ -146,6 +146,11 @@ h2 {
     color: #616161;
 }
 
+.badge-red {
+    background-color: #ffebee;
+    color: #c62828;
+}
+
 .badge-purple {
     background-color: #f3e5f5;
     color: #7b1fa2;

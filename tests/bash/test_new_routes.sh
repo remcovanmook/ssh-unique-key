@@ -99,6 +99,16 @@ EOF
 # The user already trusts the jump host the ordinary way.
 echo "[127.0.0.1]:$PORT_J $(awk '{print $1" "$2}' "$S/hk_J.pub")" > "$HOME/.ssh/known_hosts"
 
+# Does this client make, and this sshd accept, the post-quantum hybrid?
+PQ_EXPECTED=0
+if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519 &&
+    ssh -F /dev/null -v -p "$PORT_D" -o PreferredAuthentications=none -o BatchMode=yes \
+        -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no "$ME@127.0.0.1" true 2>&1 </dev/null |
+    grep -q 'server-sig-algs=<[^>]*ssh-mldsa44-ed25519'; then
+    PQ_EXPECTED=1
+fi
+echo "  (post-quantum hybrid expected: $PQ_EXPECTED)"
+
 newstore() { # NAME -> the host directory ssh-new created for NAME
     cd "$K/by-host/$1" 2>/dev/null && pwd -P
 }
@@ -114,6 +124,12 @@ for pair in "direct.test D" "target.test T"; do
     check "stored key is the target's own" grep -qF "$(awk '{print $2}' "$S/hk_$SRV.pub")" "$D/known_host_keys"
     refute "stored the jump host's key" grep -qF "$(awk '{print $2}' "$S/hk_J.pub")" "$D/known_host_keys"
     check "unique key installed on the target" grep -qF "$(awk '{print $2}' "$D/$ME/identity.pub")" "$S/auth_$SRV"
+    if [ "$PQ_EXPECTED" -eq 1 ]; then
+        check "moved to the post-quantum hybrid the server offers" [ "$(awk '{print $1}' "$D/$ME/identity.pub")" = "ssh-mldsa44-ed25519" ]
+        check "only one unique key left on the target" [ "$(grep -vcF "$(awk '{print $2}' "$HOME/.ssh/id_ed25519.pub")" "$S/auth_$SRV")" -eq 1 ]
+    else
+        check "ed25519 when the hybrid is not on offer" [ "$(awk '{print $1}' "$D/$ME/identity.pub")" = "ssh-ed25519" ]
+    fi
     mark=$(wc -l < "$S/sshd_$SRV.log")
     out=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes "$ME@$NAME" 'echo LOGGED-IN' 2>&1 </dev/null)
     check "plain ssh logs in afterwards" grep -q '^LOGGED-IN' <<<"$out"

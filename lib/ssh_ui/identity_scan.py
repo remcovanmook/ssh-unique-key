@@ -3,8 +3,11 @@
 Read-only. Ports get_identities()/get_templates_list() from the pre-Phase-1
 monolith with identical output shape (the SPA renders these directly).
 """
+import base64
+import binascii
 import hashlib
 import os
+import struct
 
 from . import HOST_DIR, TEMPLATE_DIR, UUID_DIR
 
@@ -36,6 +39,47 @@ def _parse_host_keys(path):
     return keys
 
 
+# The key ladder, strongest first — the same ranks as key_info in
+# bin/_ssh-unique-key.inc.sh and the order ssh-user-rotate --upgrade follows.
+#   50 post-quantum hybrid   40 ed25519   30 ecdsa   20 rsa >= 3072
+#   10 rsa < 3072, 0 dsa (weak)   -1 hardware / unknown (not ranked)
+def _rsa_bits(blob_b64):
+    """Modulus size of an ssh-rsa public key blob, or 0 if unreadable."""
+    try:
+        blob = base64.b64decode(blob_b64, validate=True)
+        fields = []
+        off = 0
+        for _ in range(3):                      # type, e, n
+            (n,) = struct.unpack(">I", blob[off:off + 4])
+            off += 4
+            if n > len(blob) - off:
+                return 0
+            fields.append(blob[off:off + n])
+            off += n
+        modulus = fields[2].lstrip(b"\x00")
+        return modulus and (len(modulus) - 1) * 8 + modulus[0].bit_length()
+    except (binascii.Error, struct.error, ValueError):
+        return 0
+
+
+def key_strength(key_type, blob_b64=""):
+    """(rank, strength) for a public key: strength is one of post-quantum,
+    strong, weak, hardware, unknown."""
+    if key_type == "ssh-mldsa44-ed25519":
+        return 50, "post-quantum"
+    if key_type == "ssh-ed25519":
+        return 40, "strong"
+    if key_type.startswith("ecdsa-sha2-nistp"):
+        return 30, "strong"
+    if key_type == "ssh-rsa":
+        return (20, "strong") if _rsa_bits(blob_b64) >= 3072 else (10, "weak")
+    if key_type == "ssh-dss":
+        return 0, "weak"
+    if key_type.startswith("sk-"):
+        return -1, "hardware"
+    return -1, "unknown"
+
+
 def _template_of(identity_link):
     """Template name if the identity private key is a symlink into templates/."""
     try:
@@ -64,7 +108,9 @@ def _scan_users(uuid_path):
                 parts = raw.split()
                 if parts:
                     clean = parts[0].replace("ssh-", "").replace("ecdsa-sha2-", "")
-                    user_keys.append({"type": clean, "content": raw})
+                    rank, strength = key_strength(parts[0], parts[1] if len(parts) > 1 else "")
+                    user_keys.append({"type": clean, "content": raw,
+                                      "rank": rank, "strength": strength})
             except OSError:
                 pass
         users.append(

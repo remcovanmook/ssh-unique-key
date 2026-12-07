@@ -77,5 +77,41 @@ class IdentityScanTest(unittest.TestCase):
         self.assertEqual(svc["template_name"], "work")
 
 
+class KeyStrengthTest(unittest.TestCase):
+    """The ladder matches key_info in bin/_ssh-unique-key.inc.sh, on real keys."""
+
+    def _key(self, *args):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "k")
+            subprocess.run(["ssh-keygen", "-q", "-N", "", "-f", path, *args], check=True)
+            with open(path + ".pub") as f:
+                ktype, blob = f.read().split()[:2]
+        return identity_scan.key_strength(ktype, blob)
+
+    def test_ladder(self):
+        self.assertEqual(self._key("-t", "ed25519"), (40, "strong"))
+        self.assertEqual(self._key("-t", "ecdsa"), (30, "strong"))
+        self.assertEqual(self._key("-t", "rsa", "-b", "3072"), (20, "strong"))
+        self.assertEqual(self._key("-t", "rsa", "-b", "2048"), (10, "weak"))
+
+    def test_post_quantum_hybrid(self):
+        import subprocess
+        q = subprocess.run(["ssh", "-Q", "key"], capture_output=True, text=True).stdout.split()
+        if "ssh-mldsa44-ed25519" not in q:
+            self.skipTest("this OpenSSH has no ssh-mldsa44-ed25519")
+        self.assertEqual(self._key("-t", "mldsa44-ed25519"), (50, "post-quantum"))
+
+    def test_unreadable_rsa_blob_is_weak_not_an_error(self):
+        self.assertEqual(identity_scan.key_strength("ssh-rsa", "!!notbase64"), (10, "weak"))
+        self.assertEqual(identity_scan.key_strength("ssh-rsa", ""), (10, "weak"))
+        self.assertEqual(identity_scan.key_strength("ssh-rsa", "AAAA"), (10, "weak"))
+
+    def test_other_types(self):
+        self.assertEqual(identity_scan.key_strength("ssh-dss", "x"), (0, "weak"))
+        self.assertEqual(identity_scan.key_strength("sk-ssh-ed25519@openssh.com"), (-1, "hardware"))
+        self.assertEqual(identity_scan.key_strength("ssh-foo"), (-1, "unknown"))
+
+
 if __name__ == "__main__":
     unittest.main()

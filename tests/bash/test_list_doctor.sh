@@ -171,6 +171,33 @@ list '../x'
 check "hostile name refused" [ "$STATUS" -ne 0 ]
 check "store untouched" [ "$(snapshot)" = "$before" ]
 
+new_case "the key ladder: post-quantum on top, the rest upgradable"
+add_host a alpha.test; add_login root ed25519
+add_host b beta.test
+if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
+    add_login pq mldsa44-ed25519
+    list
+    check "hybrid key named" grep -qE ' pq +mldsa44-ed25519 .*post-quantum' <<<"$OUT"
+    list --upgradable
+    check "--upgradable shows the ed25519 login" grep -qE ' root +ed25519' <<<"$OUT"
+    refute "--upgradable shows the hybrid login" grep -qE ' pq +mldsa44' <<<"$OUT"
+    list --json
+    check "--json carries rank and upgradable" python3 -c 'import json,sys
+r=[l for x in map(json.loads, sys.stdin) for l in x["logins"]]
+d={l["user"]: l for l in r}
+assert d["pq"]["rank"] == 50 and d["pq"]["upgradable"] is False
+assert d["root"]["rank"] == 40 and d["root"]["upgradable"] is True' <<<"$OUT"
+    doctor
+    check "doctor: still all good" [ "$STATUS" -eq 0 ] && grep -q "All good" <<<"$OUT"
+    check "doctor: counts the one login below the hybrid" grep -q "\[info\] 1 login(s) could move to the post-quantum hybrid" <<<"$OUT"
+else
+    add_login other ed25519
+    list --upgradable
+    check "--upgradable shows ed25519 logins" grep -qE ' root +ed25519' <<<"$OUT"
+    doctor
+    refute "doctor: no hybrid hint when this ssh cannot make one" grep -q "post-quantum" <<<"$OUT"
+fi
+
 new_case "list: empty store"
 list
 check "exit 0" [ "$STATUS" -eq 0 ]
