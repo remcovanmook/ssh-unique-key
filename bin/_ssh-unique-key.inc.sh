@@ -177,7 +177,14 @@ get_host_uuid_from_scan_data() {
     local BEST_KEY
     # Hash "<type> <base64>" — hostname column excluded so the identity is
     # derived purely from key material (stable across hostname/IP changes).
-    BEST_KEY=$(echo "$DATA" | awk '/ssh-ed25519/{k=$2" "$3} /ecdsa/{if(!k)k=$2" "$3} /ssh-rsa/{if(!k)k=$2" "$3} END{print k}')
+    # The key-type field is compared exactly: a pattern match anywhere in the
+    # line also hits other types that contain these names (sk-ssh-ed25519@…,
+    # sk-ecdsa-…, a future hybrid) and even the base64 data.
+    BEST_KEY=$(echo "$DATA" | awk '
+        $2 == "ssh-ed25519" { e = $2" "$3 }
+        $2 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { if (!c) c = $2" "$3 }
+        $2 == "ssh-rsa" { if (!r) r = $2" "$3 }
+        END { print (e ? e : (c ? c : r)) }')
     if [ -z "$BEST_KEY" ]; then err "No usable key found in scan data."; fi
     
     local HASH
@@ -203,7 +210,11 @@ get_key_hash() {
 
 get_best_key_type_from_scan_data() {
     local TYPE
-    TYPE=$(echo "$1" | awk '/ssh-ed25519/{e=1} /ecdsa/{c=1} /ssh-rsa/{r=1} END{if(e)print "ed25519"; else if(c)print "ecdsa"; else if(r)print "rsa"; else print "rsa"}')
+    TYPE=$(echo "$1" | awk '
+        $2 == "ssh-ed25519" { e = 1 }
+        $2 ~ /^ecdsa-sha2-nistp(256|384|521)$/ { c = 1 }
+        $2 == "ssh-rsa" { r = 1 }
+        END { if (e) print "ed25519"; else if (c) print "ecdsa"; else print "rsa" }')
     debug "Best key type selected: $TYPE"
     echo "$TYPE"
 }
@@ -332,7 +343,8 @@ json_str() {
 
 # key_info PUBFILE -> KI_BITS, KI_FP, KI_FAMILY, KI_RANK, KI_LABEL
 # KI_RANK is the strength ladder ssh-user-rotate and ssh-list share:
-# ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072 10 > dsa 0;
+# mldsa44-ed25519 50 > ed25519 40 > ecdsa 30 > rsa >= 3072 20 > rsa < 3072
+# 10 > dsa 0;
 # -1 for hardware-backed and unknown keys. Below 20 is "weak".
 key_info() {
     local line type
@@ -343,6 +355,8 @@ key_info() {
     case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
     type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
     case "$type" in
+        # Post-quantum hybrid: ML-DSA-44 and Ed25519 in one key (OpenSSH 10.6+).
+        MLDSA44-ED25519) KI_FAMILY="mldsa44-ed25519"; KI_RANK=50; KI_LABEL="mldsa44-ed25519" ;;
         ED25519) KI_FAMILY="ed25519"; KI_RANK=40; KI_LABEL="ed25519" ;;
         ECDSA)   KI_FAMILY="ecdsa";   KI_RANK=30; KI_LABEL="ecdsa-$KI_BITS" ;;
         RSA)     KI_FAMILY="rsa";     KI_LABEL="rsa-$KI_BITS"
