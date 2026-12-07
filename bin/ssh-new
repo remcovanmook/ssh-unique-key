@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
         --template) TEMPLATE_NAME="$2"; shift 2 ;;
-        --legacy) LEGACY_MODE=1; shift ;;
+        --legacy) LEGACY_MODE=1; export SSHUK_LEGACY=1; shift ;;
         --no-connect) NO_CONNECT=1; shift ;;
         --comment) COMMENT_TEXT="$2"; shift 2 ;;
         --no-comment) NO_COMMENT=1; shift ;;
@@ -103,6 +103,10 @@ if [ "$SCAN_RC" -eq 2 ]; then
     err "$HOST_NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer."
 fi
 if [ -z "$SCAN_KEYS" ]; then
+    if [ "$LEGACY_MODE" -eq 0 ]; then
+        warn "No host keys from $HOST_NAME. If it is reachable but old (it offers only SHA-1 key"
+        warn "exchange or CBC ciphers; plain ssh says 'no matching ... found'), try --legacy."
+    fi
     err "Scan failed. Host unreachable or blocked."
 fi
 SCAN_SORTED=$(printf '%s\n' "$SCAN_KEYS" | awk -v n="$HOST_NAME" '{print n" "$0}' | sort)
@@ -143,7 +147,8 @@ write_scan_pin "$SCAN_PIN" "$SCAN_KEYS"
 
 # --- Auth Check ---
 if ! check_key_auth_support "$USER_HOST_ARG" "$SCAN_PIN"; then
-    warn "Host does NOT appear to support publickey authentication."
+    warn "Host does NOT appear to support publickey authentication${SERVER_AUTH_METHODS:+ (it offers: $SERVER_AUTH_METHODS)}."
+    warn "A key can only be installed once key login is enabled on the server itself."
     read -p "Continue anyway? (y/N) " CONT
     if [[ "$CONT" != "y" && "$CONT" != "Y" ]]; then
         exit 1

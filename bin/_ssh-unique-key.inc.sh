@@ -317,7 +317,9 @@ scan_host_keys() {
     port=$(printf '%s\n' "$g" | awk '$1 == "port" {print $2; exit}')
     proxy=$(printf '%s\n' "$g" | awk '($1 == "proxyjump" || $1 == "proxycommand") && $2 != "none" {print $1; exit}')
     case "$port" in ''|*[!0-9]*) return 1 ;; esac
-    if [ -z "$proxy" ]; then
+    # ssh-keyscan offers only the default algorithms and takes no options, so
+    # a --legacy host is scanned through ssh, which carries them (SSH_CFG).
+    if [ -z "$proxy" ] && [ "${SSHUK_LEGACY:-0}" != 1 ]; then
         case "$hn" in ''|-*|*[!a-zA-Z0-9.:-]*) return 1 ;; esac
         debug "Scanning $hn port $port with ssh-keyscan..."
         ssh-keyscan -T 10 -p "$port" -- "$hn" 2>/dev/null |
@@ -330,12 +332,16 @@ scan_host_keys() {
     [ -x "$helper" ] || return 1
     mkdir -p -m 700 "$BASE_DIR/tmp" || return 1
     out=$(mktemp "$BASE_DIR/tmp/scan.XXXXXX") || return 1
-    debug "Scanning $name through its $proxy..."
-    for alg in ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512; do
-        SSHUK_CAPTURE="$out" ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} \
+    debug "Scanning $name through ${proxy:+its $proxy}${proxy:-ssh (legacy algorithms)}..."
+    local algs="ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512"
+    [ "${SSHUK_LEGACY:-0}" = 1 ] && algs="$algs ssh-rsa"
+    for alg in $algs; do
+        # HostKeyAlgorithms first: ssh keeps the first value, and SSH_CFG
+        # may carry the --legacy "+ssh-rsa".
+        SSHUK_CAPTURE="$out" ssh -o HostKeyAlgorithms="$alg" ${SSH_CFG[@]+"${SSH_CFG[@]}"} \
             -o "KnownHostsCommand=\"$helper\" capture %I %t %K" \
             -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
-            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o HostKeyAlgorithms="$alg" \
+            -o StrictHostKeyChecking=yes -o UpdateHostKeys=no \
             -o BatchMode=yes -o PreferredAuthentications=none -o ControlMaster=no \
             -o ControlPath=none -o ConnectTimeout=10 -o LogLevel=QUIET \
             -- "$name" true </dev/null >/dev/null 2>&1
@@ -358,6 +364,7 @@ write_scan_pin() {
 # server says it accepts for user keys (server-sig-algs; empty if it did not
 # say). Both are hints from the server, only pattern-matched.
 SERVER_SIG_ALGS=""
+SERVER_AUTH_METHODS=""
 check_key_auth_support() {
     local HOST="$1"
     debug "Checking publickey auth support for $HOST..."
@@ -366,6 +373,7 @@ check_key_auth_support() {
         -o UserKnownHostsFile="$2" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
         -o ControlMaster=no -o ControlPath=none -- "$HOST" true 2>&1 </dev/null || true)
     SERVER_SIG_ALGS=$(printf '%s\n' "$OUTPUT" | sed -n 's/.*server-sig-algs=<\([a-zA-Z0-9@.,_-]*\)>.*/\1/p' | head -1)
+    SERVER_AUTH_METHODS=$(printf '%s\n' "$OUTPUT" | sed -n 's/.*Authentications that can continue: *\([a-z,-]*\).*/\1/p' | head -1)
     # Only the server's list of methods counts: verbose output mentions
     # "publickey" elsewhere too (e.g. the publickey-hostbound extension).
     if printf '%s\n' "$OUTPUT" | grep -qE 'Authentications that can continue: ?([a-z-]+,)*publickey|Permission denied \(([a-z-]+,)*publickey'; then
@@ -388,11 +396,23 @@ pq_upgrade_available() {
     ssh_has_key_type ssh-mldsa44-ed25519
 }
 
+# get_legacy_options -> the ssh_config lines --legacy adds for one host:
+# old key exchange, ssh-rsa (SHA-1) host and user keys, CBC ciphers. Only the
+# algorithms this ssh still has are named: one it has removed (ssh-dss since
+# OpenSSH 10) makes the whole line, and every connection to the host, fail.
+_legacy_line() { # KEYWORD QUERY ALG... -> "KEYWORD +a,b" for the ALGs `ssh -Q QUERY` lists
+    local kw="$1" q="$2" have list="" a; shift 2
+    have=$(ssh -Q "$q" 2>/dev/null) || return 0
+    for a in "$@"; do
+        printf '%s\n' "$have" | grep -qxF -- "$a" && list="${list:+$list,}$a"
+    done
+    [ -z "$list" ] || echo "$kw +$list"
+}
 get_legacy_options() {
-    echo "KexAlgorithms +diffie-hellman-group1-sha1,diffie-hellman-group14-sha1"
-    echo "HostKeyAlgorithms +ssh-rsa,ssh-dss"
-    echo "Ciphers +aes128-cbc,3des-cbc,aes256-cbc"
-    echo "PubkeyAcceptedAlgorithms +ssh-rsa"
+    _legacy_line KexAlgorithms kex diffie-hellman-group14-sha1 diffie-hellman-group-exchange-sha1 diffie-hellman-group1-sha1
+    _legacy_line HostKeyAlgorithms key-sig ssh-rsa ssh-dss
+    _legacy_line Ciphers cipher aes128-cbc aes256-cbc 3des-cbc
+    _legacy_line PubkeyAcceptedAlgorithms key-sig ssh-rsa
 }
 
 check_cert_validity() {
@@ -484,14 +504,21 @@ file_mtime() {
 # The store (and the config block install.sh wrote) follow $HOME, so when the
 # two differ, point ssh at the config that belongs to this store.
 ssh_config_args() {
-    local acct acct_home=""
+    local acct acct_home="" k v
     SSH_CFG=()
+    # SSHUK_LEGACY=1 (ssh-new --legacy): every connection also offers the
+    # old algorithms, before the host's own config holds them.
+    if [ "${SSHUK_LEGACY:-0}" = 1 ]; then
+        while read -r k v; do
+            [ -n "$k" ] && SSH_CFG+=(-o "$k=$v")
+        done <<< "$(get_legacy_options)"
+    fi
     acct=$(id -un)
     case "$acct" in ''|-*|*[!a-zA-Z0-9._-]*) return 0 ;; esac
     eval "acct_home=~$acct"      # safe: the name is checked just above
     if [ -f "$HOME/.ssh/config" ] &&
         [ "$(cd "$HOME" 2>/dev/null && pwd -P)" != "$(cd "$acct_home" 2>/dev/null && pwd -P)" ]; then
-        SSH_CFG=(-F "$HOME/.ssh/config")
+        SSH_CFG+=(-F "$HOME/.ssh/config")
     fi
     return 0
 }
