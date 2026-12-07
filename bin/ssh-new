@@ -73,6 +73,17 @@ if [ -n "$KEY_COMMENT" ]; then validate_key_comment "$KEY_COMMENT" >/dev/null ||
 # the arguments are known to be good: --help works on any store.
 ensure_base_dirs
 
+# A name that is not a link is an entry made by hand (a folder with the
+# user's own key): never provision over it. `ln` would otherwise put the
+# name's link INSIDE that folder, leaving the new host without a name while
+# ssh keeps using the hand-made key.
+if [ -e "$HOST_DIR/$HOST_NAME" ] && [ ! -L "$HOST_DIR/$HOST_NAME" ]; then
+    warn "$HOST_DIR/$HOST_NAME is an entry made by hand, not one ssh-new manages."
+    warn "Move it out of the store first (its key stays in that folder), then run this again:"
+    warn "    mv '$HOST_DIR/$HOST_NAME' ~/sshuk-handmade-$HOST_NAME"
+    err "Nothing was changed."
+fi
+
 # Set default key comment if not provided
 if [ -z "$KEY_COMMENT" ]; then
     KEY_COMMENT="$USER_NAME@$HOST_NAME"
@@ -381,6 +392,10 @@ fi
 
 info "Linking..."
 # -n: replace an existing link instead of creating one inside its target.
+# (A hand-made folder under this name was refused at the start.)
+if [ -e "$HOST_DIR/$HOST_NAME" ] && [ ! -L "$HOST_DIR/$HOST_NAME" ]; then
+    err "$HOST_DIR/$HOST_NAME appeared while provisioning; not replacing it."
+fi
 ln -sfn "$CANONICAL" "$HOST_DIR/$HOST_NAME"
 # Index every stored host key, so ssh-unique-key-conn recognises this host by
 # its key under any name (see index_host_keys).
