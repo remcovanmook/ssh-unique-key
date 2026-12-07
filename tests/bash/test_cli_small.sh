@@ -171,5 +171,39 @@ check "no new host" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
 check "the hand-made entry is untouched" [ -d "$K/by-host/hand.test" ] && [ ! -L "$K/by-host/hand.test" ] && [ "$(ls "$K/by-host/hand.test")" = "admin" ]
 rm -rf "$K/by-host/hand.test"
 
+CASE="ssh-del --name removes one name and nothing else"
+ln -s "$D" "$K/by-host/alias.test"; ln -s "$D" "$K/by-host/third.test"
+cp -p "$D/known_host_keys" "$SANDBOX/khk.before"; cp -p "$D/known_hosts.pin" "$SANDBOX/pin.before"
+index_before=$(ls "$K/by-key")
+out=$(ssh-del --name alias.test 2>&1 </dev/null); st=$?
+check "no terminal, no --yes: refused" [ "$st" -ne 0 ]
+check "name kept when refused" [ -L "$K/by-host/alias.test" ]
+out=$(ssh-del --yes --json --name alias.test 2>/dev/null </dev/null); st=$?
+check "exit 0" [ "$st" -eq 0 ]
+refute "name removed" [ -e "$K/by-host/alias.test" ]
+check "the other names kept" [ -L "$K/by-host/alpha.test" ] && [ -L "$K/by-host/third.test" ]
+check "the login kept" [ -f "$D/root/identity" ]
+check "stored host keys unchanged" cmp -s "$D/known_host_keys" "$SANDBOX/khk.before"
+check "pin unchanged" cmp -s "$D/known_hosts.pin" "$SANDBOX/pin.before"
+check "index unchanged" [ "$(ls "$K/by-key")" = "$index_before" ]
+check "JSON result on stdout" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["ok"] is True and r["action"]=="unlink-name" and r["name"]=="alias.test" and r["remaining"]=="alpha.test third.test", r' "$out"
+check "history records it" grep -q '"action":"unlink-name","target":"alias.test"' "$K/history.jsonl"
+out=$(ssh-del --yes --name third.test 2>&1 </dev/null)
+out=$(ssh-del --yes --name alpha.test 2>&1 </dev/null); st=$?
+check "the last name is refused" [ "$st" -ne 0 ] && grep -q "last name" <<<"$out"
+check "the last name kept" [ -L "$K/by-host/alpha.test" ]
+for bad in nothere.test "root@alpha.test" "../alpha.test" "-oProxyCommand=x"; do
+    out=$(ssh-del --yes --name "$bad" 2>&1 </dev/null); st=$?
+    check "refuses '$bad'" [ "$st" -ne 0 ]
+done
+mkdir -p -m 700 "$K/by-host/hand.test/admin"
+out=$(ssh-del --yes --name hand.test 2>&1 </dev/null); st=$?
+check "refuses a hand-made entry" [ "$st" -ne 0 ] && [ -d "$K/by-host/hand.test/admin" ]
+rm -rf "$K/by-host/hand.test"
+ln -s "$K/host-uuid/$(printf '%064d' 0)" "$K/by-host/gone.test"
+out=$(ssh-del --yes --name gone.test 2>&1 </dev/null); st=$?
+check "a name of a host that is gone is removed" [ "$st" -eq 0 ] && [ ! -L "$K/by-host/gone.test" ]
+check "the real host untouched" [ -L "$K/by-host/alpha.test" ] && [ -f "$D/root/identity" ]
+
 export HOME="$REAL_HOME" PATH="$REAL_PATH"
 exit "$rc"

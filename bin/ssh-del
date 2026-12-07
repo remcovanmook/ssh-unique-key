@@ -3,6 +3,10 @@
 # it locally. When the last login on a host goes, the host is forgotten too
 # (its names, its host-key index entries and its stored host keys).
 #
+# ssh-del --name NAME removes one name (by-host/NAME) from a host and nothing
+# else: its logins, keys and stored host keys stay. The pin and the host-key
+# index hold no names, so they need no change. A host's last name is refused.
+#
 #   * The host is found by its registered name; nothing is scanned.
 #   * The key is removed from the server's authorized_keys by logging in with
 #     that same key, over a connection pinned to the stored host keys. The
@@ -30,13 +34,20 @@ source "${SCRIPT_DIR}/_validators.inc.sh"
 usage() {
     cat <<'EOF'
 Usage: ssh-del [options] [user@]host
+       ssh-del [options] --name NAME
 
 Removes your key for user@host from the server, then deletes it locally.
 When it was the last login on that host, the host is forgotten as well.
 
+With --name, removes only the name NAME from its host; the host's logins and
+keys are kept. A host's last name cannot be removed (delete its logins).
+If NAME still reaches the same server, connecting to it adds it back.
+
 Options:
+  --name          Remove a name from its host instead of deleting a login
   --keep-remote   Delete locally only; leave the key authorized on the server
   --yes           Do not ask for confirmation
+  --json          Print the result as one JSON object on stdout
   -v, --verbose   Enable verbose output
   -h, --help      Show this help message
   -V, --version   Show version information
@@ -45,7 +56,7 @@ EOF
 }
 
 
-KEEP_REMOTE=0; ASSUME_YES=0; POSITIONAL=()
+KEEP_REMOTE=0; ASSUME_YES=0; NAME_MODE=0; JSON=0; POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
@@ -53,6 +64,8 @@ while [ "$#" -gt 0 ]; do
         -v|--verbose) VERBOSE=1; shift ;;
         --keep-remote) KEEP_REMOTE=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
+        --name) NAME_MODE=1; shift ;;
+        --json) JSON=1; shift ;;
         -*) echo "Unknown option $1" >&2; usage 1 ;;
         *) POSITIONAL+=("$1"); shift ;;
     esac
@@ -60,11 +73,6 @@ done
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
 require_schema           # the store must be in the layout this version writes
 ARG="${POSITIONAL[0]}"
-case "$ARG" in
-    *@*) USER_NAME=$(validate_user "${ARG%@*}") || exit 1; HOST_NAME=$(validate_hostname "${ARG#*@}") || exit 1 ;;
-    *)   USER_NAME=$(validate_user "$(id -un)") || exit 1; HOST_NAME=$(validate_hostname "$ARG") || exit 1 ;;
-esac
-TARGET="$USER_NAME@$HOST_NAME"
 
 confirm() { # confirm QUESTION — true on "y"
     [ "$ASSUME_YES" -eq 1 ] && return 0
@@ -73,6 +81,62 @@ confirm() { # confirm QUESTION — true on "y"
     read -r -p "$1 (y/N) " a
     [ "$a" = "y" ] || [ "$a" = "Y" ]
 }
+
+# result KEY VALUE ... — with --json, one object on stdout. Values are
+# strings except the literals true/false.
+result() {
+    [ "$JSON" -eq 1 ] || return 0
+    local out="{" sep="" k v
+    while [ "$#" -ge 2 ]; do
+        k="$1"; v="$2"; shift 2
+        case "$v" in
+            true|false) out="$out$sep\"$k\":$v" ;;
+            *) out="$out$sep\"$k\":\"$(json_str "$v")\"" ;;
+        esac
+        sep=","
+    done
+    printf '%s}\n' "$out"
+}
+
+# --- ssh-del --name NAME ----------------------------------------------------------
+if [ "$NAME_MODE" -eq 1 ]; then
+    case "$ARG" in *@*) err "--name takes a host name, not user@host." ;; esac
+    NAME=$(validate_hostname "$ARG") || exit 1
+    LINK="$HOST_DIR/$NAME"
+    if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
+        err "$NAME is an entry made by hand, not a name of a provisioned host; ssh-del user@$NAME deletes its keys."
+    fi
+    [ -L "$LINK" ] || err "No host has the name $NAME."
+    UUID=$(basename "$(readlink "$LINK")")
+    is_valid_uuid "$UUID" || err "$LINK does not point at a host directory (run ssh-doctor). Nothing was changed."
+    if [ ! -d "$UUID_DIR/$UUID" ]; then
+        # A name left pointing at a host that is gone: no host loses anything.
+        confirm "$NAME points at a host that no longer exists. Remove the name?" || { info "Nothing removed."; exit 0; }
+        rm -f "$LINK" || err "Could not remove $LINK."
+        log_event "unlink-name" "$NAME" "UUID: $UUID (host was gone)"
+        info "Removed the name $NAME."
+        result ok true action unlink-name name "$NAME" host "$UUID" remaining ""
+        exit 0
+    fi
+    OTHER_NAMES=$(host_names "$UUID" | grep -vxF -- "$NAME" | paste -sd ' ' -)
+    if [ -z "$OTHER_NAMES" ]; then
+        err "$NAME is the last name of its host. Delete the host's logins instead (ssh-del user@$NAME); the last one takes the host with it. Nothing was changed."
+    fi
+    echo "Remove the name $NAME from its host (other names: $OTHER_NAMES)." >&2
+    echo "  Its logins and keys are kept." >&2
+    confirm "Continue?" || { info "Nothing removed."; exit 0; }
+    rm -f "$LINK" || err "Could not remove $LINK."
+    log_event "unlink-name" "$NAME" "UUID: $UUID; remaining names: $OTHER_NAMES"
+    info "Removed the name $NAME. If it still reaches the same server, connecting to it adds it back."
+    result ok true action unlink-name name "$NAME" host "$UUID" remaining "$OTHER_NAMES"
+    exit 0
+fi
+
+case "$ARG" in
+    *@*) USER_NAME=$(validate_user "${ARG%@*}") || exit 1; HOST_NAME=$(validate_hostname "${ARG#*@}") || exit 1 ;;
+    *)   USER_NAME=$(validate_user "$(id -un)") || exit 1; HOST_NAME=$(validate_hostname "$ARG") || exit 1 ;;
+esac
+TARGET="$USER_NAME@$HOST_NAME"
 
 # --- Which login is this? -------------------------------------------------------
 LINK="$HOST_DIR/$HOST_NAME"
@@ -84,6 +148,7 @@ if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
     rmdir "$LINK" 2>/dev/null
     log_event "delete-user" "$TARGET" "Hand-made entry, local only"
     info "Deleted the hand-made key for $TARGET."
+    result ok true action delete-user target "$TARGET" remote kept host_forgotten false
     exit 0
 fi
 [ -L "$LINK" ] || err "$HOST_NAME is not a provisioned host."
@@ -117,10 +182,10 @@ fi
 confirm "Continue?" || { info "Nothing deleted."; exit 0; }
 
 # --- 1. Remove the key from the server ---------------------------------------------
-REMOTE_NOTE="kept on the server (--keep-remote)"
+REMOTE_NOTE="kept on the server (--keep-remote)"; REMOTE_STATE=kept; REMOTE_ERR=""
 if [ "$KEEP_REMOTE" -eq 0 ]; then
     if [ ! -f "$USER_DIR/identity.pub" ]; then
-        REMOTE_NOTE="no public key stored, so nothing to remove remotely"
+        REMOTE_NOTE="no public key stored, so nothing to remove remotely"; REMOTE_STATE=none
         warn "$REMOTE_NOTE."
     elif ! host_pin_current "$DIR"; then
         err "$HOST_NAME's pin files are missing or out of date (run ssh-doctor). Nothing was changed."
@@ -135,11 +200,12 @@ if [ "$KEEP_REMOTE" -eq 0 ]; then
                 -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none \
                 -o UserKnownHostsFile="$DIR/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null \
                 -o StrictHostKeyChecking=yes -- "$TARGET" "exec sh -c '$REMOTE_DEL'" >/dev/null 2>"$ERRFILE"; then
-            REMOTE_NOTE="removed from the server"
+            REMOTE_NOTE="removed from the server"; REMOTE_STATE=removed
             info "Removed from the server."
         else
             reason=$(grep -v '^Pseudo-terminal' "$ERRFILE" | tail -1)
             REMOTE_NOTE="NOT removed from the server (${reason:-unknown error})"
+            REMOTE_STATE=failed; REMOTE_ERR="${reason:-unknown error}"
             warn "Could not remove the key from $HOST_NAME: ${reason:-unknown error}"
             warn "If the server still has it, remove this key from its authorized_keys by hand: ${FP:-unknown fingerprint}"
             if [ "$ASSUME_YES" -eq 0 ]; then
@@ -165,4 +231,6 @@ if [ "$OTHERS" -eq 0 ]; then
     log_event "delete-host" "$HOST_NAME" "UUID: $UUID; names: $NAMES"
     info "Forgot the host ($NAMES): it had no other logins."
 fi
+result ok true action delete-user target "$TARGET" fingerprint "$FP" remote "$REMOTE_STATE" \
+    remote_error "$REMOTE_ERR" host_forgotten "$([ "$OTHERS" -eq 0 ] && echo true || echo false)"
 exit 0

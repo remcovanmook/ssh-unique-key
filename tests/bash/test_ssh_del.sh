@@ -94,8 +94,9 @@ done
 check "server untouched" [ "$(grep -c . "$AK")" -eq 3 ]
 
 CASE="one of two logins: removed on the server, then locally; host kept"
-out=$(ssh-del --yes "$ME@alpha.test" 2>&1 </dev/null); st=$?
+out=$(ssh-del --yes --json "$ME@alpha.test" 2>/dev/null </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
+check "JSON result: removed remotely, host kept" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["ok"] is True and r["remote"]=="removed" and r["host_forgotten"] is False and r["fingerprint"].startswith("SHA256:"), r' "$out"
 refute "key still authorized on the server" grep -qF "$MY_BLOB" "$AK"
 check "the other login's key kept on the server" grep -qF "$SECOND_BLOB" "$AK"
 check "an unrelated key kept on the server" grep -qF "someone-else" "$AK"
@@ -105,8 +106,10 @@ check "history records the server removal" grep -q "\"action\":\"delete-user\",\
 
 CASE="last login, server unreachable: reported, deleted locally, host forgotten"
 kill "$(cat "$S/A.pid")"; sleep 0.5
-out=$(ssh-del --yes second@alias.test 2>&1 </dev/null); st=$?
+out=$(ssh-del --yes --json second@alias.test 2>"$S/err" </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
+check "JSON result: remote failed, host forgotten" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["remote"]=="failed" and r["remote_error"] and r["host_forgotten"] is True, r' "$out"
+out=$(cat "$S/err")
 check "says it could not reach the server" grep -q "Could not remove the key" <<<"$out"
 check "names the fingerprint left behind" grep -qF "$(ssh-keygen -l -f "$S/hk.pub" >/dev/null; ssh-keygen -l -f /dev/stdin <<<"$SECOND_BLOB" | awk '{print $2}')" <<<"$out"
 check "the key is still on the (unreachable) server, as reported" grep -qF "$SECOND_BLOB" "$AK"
