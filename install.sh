@@ -286,6 +286,22 @@ do_install() {
     mkdir -p -m 700 "$INSTALL_LIB"
     # Copy from repo source to stable lib dir, explicitly excluding directories/pycache
     find "$SOURCE_DIR" -maxdepth 1 -type f -not -name '.*' -exec cp -f {} "$INSTALL_LIB/" \;
+    # Commands that no longer exist in this version (renamed or removed):
+    # take them out of the store and their links out of $TARGET_DIR.
+    for f in "$INSTALL_LIB"/*; do
+        [ -f "$f" ] || continue
+        name=$(basename "$f")
+        if [ ! -e "$SOURCE_DIR/$name" ]; then
+            rm -f "$f"
+            msg "  Removed $name (no longer part of ssh-unique-key)"
+        fi
+    done
+    for l in "$TARGET_DIR"/ssh-*; do
+        [ -L "$l" ] || continue
+        case "$(readlink "$l")" in
+            "$INSTALL_LIB"/*) [ -e "$l" ] || rm -f "$l" ;;
+        esac
+    done
     chmod +x "$INSTALL_LIB"/*
 
     # Copy lib/ assets (ssh-ui.py, ssh_ui/ package, ui/*)

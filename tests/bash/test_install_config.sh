@@ -205,6 +205,17 @@ refute "touched the shell's startup file" [ -e "$HOME/.zshrc" ]
 PATH="$HOME/bin:$PATH" "$REPO_ROOT/install.sh" >"$SANDBOX/$N/out" 2>&1
 refute "PATH hint when ~/bin is on PATH" grep -q "is not on your PATH" "$SANDBOX/$N/out"
 
+new_case "commands that no longer exist are removed on reinstall"
+install
+printf '#!/bin/sh\necho old\n' > "$STORE/bin/ssh-oldname"; chmod +x "$STORE/bin/ssh-oldname"
+ln -s "$STORE/bin/ssh-oldname" "$HOME/bin/ssh-oldname"
+ln -s "/somewhere/else/ssh-mine" "$HOME/bin/ssh-mine"          # not ours: must stay
+install
+refute "old command left in the store" [ -e "$STORE/bin/ssh-oldname" ]
+refute "dangling link left on PATH" [ -L "$HOME/bin/ssh-oldname" ]
+check "a link that is not ours is kept" [ -L "$HOME/bin/ssh-mine" ]
+check "current commands still installed" [ -x "$STORE/bin/ssh-host-rotate" ] && [ -L "$HOME/bin/ssh-host-rotate" ]
+
 new_case "every command works when started through its link in ~/bin"
 install
 for cmd in "$HOME"/bin/ssh-*; do

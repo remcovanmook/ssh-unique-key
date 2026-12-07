@@ -139,7 +139,7 @@ out=$(printf 'https://idp.example.com/realms/x\n/nonexistent\n' | PATH="$SANDBOX
 check "a valid issuer reaches opkssh as exactly one argument" [ "$(cat "$SANDBOX/opk.args" 2>/dev/null)" = "$(printf 'login\n--issuer\nhttps://idp.example.com/realms/x')" ]
 
 CASE="-V is version and -v is verbose, as in ssh"
-for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
+for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-host-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
     out=$("$cmd" -V 2>&1 </dev/null)
     check "$cmd -V prints the version" grep -q "ssh-unique-key version" <<<"$out"
 done

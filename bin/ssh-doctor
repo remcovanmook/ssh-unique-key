@@ -152,7 +152,7 @@ else
     fi
 
     if [ -f "$BASE_DIR/rehost.journal" ]; then
-        fail "a host-key change was interrupted" "run ssh-rotate with one of the host's names to finish it"
+        fail "a host-key change was interrupted" "run ssh-host-rotate with one of the host's names to finish it"
     fi
 
     N_HOSTS=0; N_LOGINS=0; N_NAMES=0; N_TRUSTED=0; N_STRAY=0

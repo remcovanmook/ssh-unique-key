@@ -222,7 +222,7 @@ known)
     ;;
 
 capture)
-    # Used only by scan_host_keys (ssh-new, ssh-rotate) to read a host key
+    # Used only by scan_host_keys (ssh-new, ssh-host-rotate) to read a host key
     # through a jump host: record the key ssh is shown, vouch for nothing.
     reason="${2:-}"; type="${3:-}"; key="${4:-}"; out="${SSHUK_CAPTURE:-}"
     [ "$reason" = "HOSTNAME" ] || exit 0

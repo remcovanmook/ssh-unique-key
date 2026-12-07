@@ -146,8 +146,12 @@ if [ -d "$CANONICAL" ]; then
         warn "Diff between new scan (left) and stored keys (right):"
         diff <(printf '%s\n' "$SCAN_KEYS" | sort) <(printf '%s\n' "$STORED_KEYS") || true
 
+        if [ -z "$(comm -23 <(printf '%s\n' "$STORED_KEYS") <(printf '%s\n' "$SCAN_KEYS" | sort))" ]; then
+            warn "The server kept every stored key and only added keys. To learn them over a"
+            warn "connection verified with the stored keys: ssh-host-rotate --accept-added $HOST_NAME"
+        fi
         warn "If you expected this (the server was reinstalled or re-keyed), check the new"
-        warn "fingerprint with the server itself, then accept it with: ssh-rotate $HOST_NAME"
+        warn "fingerprint with the server itself, then accept it with: ssh-host-rotate $HOST_NAME"
         warn "If $HOST_NAME now points at a different machine, remove the old entry first: ssh-del <user>@$HOST_NAME"
         err "SECURITY WARNING: Host keys have changed! Possible MITM. Nothing was changed."
     else
