@@ -138,6 +138,17 @@ refute "opkssh was run with it" [ -e "$SANDBOX/opk.args" ]
 out=$(printf 'https://idp.example.com/realms/x\n/nonexistent\n' | PATH="$SANDBOX/opkbin:$PATH" ssh-template generate-opk opk1 2>&1)
 check "a valid issuer reaches opkssh as exactly one argument" [ "$(cat "$SANDBOX/opk.args" 2>/dev/null)" = "$(printf 'login\n--issuer\nhttps://idp.example.com/realms/x')" ]
 
+CASE="host key selection compares the key type exactly"
+pick() { ( source "$K/bin/_ssh-unique-key.inc.sh"; get_host_uuid_from_scan_data "$1" ) 2>/dev/null; }
+ktype() { ( source "$K/bin/_ssh-unique-key.inc.sh"; get_best_key_type_from_scan_data "$1" ) 2>/dev/null; }
+h() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
+SCAN=$(printf '%s\n' "h sk-ssh-ed25519@openssh.com AAAAsk" "h ssh-mldsa44-ed25519 AAAAhybrid" "h sk-ecdsa-sha2-nistp256@openssh.com AAAAske" "h ecdsa-sha2-nistp256 AAAAec")
+check "other types containing ed25519/ecdsa are not 'the' ed25519/ecdsa key" [ "$(pick "$SCAN")" = "$(h "ecdsa-sha2-nistp256 AAAAec")" ]
+check "and the type to generate follows" [ "$(ktype "$SCAN")" = "ecdsa" ]
+SCAN2=$(printf '%s\n' "$SCAN" "h ssh-ed25519 AAAAed")
+check "plain ed25519 wins when present" [ "$(pick "$SCAN2")" = "$(h "ssh-ed25519 AAAAed")" ]
+check "rsa-only host whose key data happens to contain 'ecdsa'" [ "$(ktype "h ssh-rsa AAAAxecdsax")" = "rsa" ]
+
 CASE="-V is version and -v is verbose, as in ssh"
 for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
     out=$("$cmd" -V 2>&1 </dev/null)
