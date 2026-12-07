@@ -61,8 +61,59 @@ if [ -z "$KEY_COMMENT" ]; then
 fi
 info "Checking host $HOST_NAME..."
 
+# Every connection below uses the ssh config that belongs to this store
+# (see ssh_config_args).
+ssh_config_args
+
+# --- Scan & Verify ---
+# Reached the way ssh reaches the name: HostName, Port and any ProxyJump or
+# ProxyCommand from your config (see scan_host_keys).
+SCAN_RC=0
+SCAN_KEYS=$(scan_host_keys "$HOST_NAME") || SCAN_RC=$?    # set -e: keep the status
+if [ "$SCAN_RC" -eq 2 ]; then
+    err "$HOST_NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer."
+fi
+if [ -z "$SCAN_KEYS" ]; then
+    err "Scan failed. Host unreachable or blocked."
+fi
+SCAN_SORTED=$(printf '%s\n' "$SCAN_KEYS" | awk -v n="$HOST_NAME" '{print n" "$0}' | sort)
+UUID=$(get_host_uuid_from_scan_data "$SCAN_SORTED")
+
+# Is this host already in the store? Looked up three ways, because a host
+# must not slip in as "new" just because its keys changed:
+#   1. the name is registered (by-host/<name>) to a host;
+#   2. a scanned key is in the index (by-key/), i.e. already stored for a host;
+#   3. a directory named after the derived UUID exists.
+# Whichever host is found, its stored keys must equal the scan (checked
+# below); if 1 and 2 name different hosts, the name and the key disagree.
+EXISTING=""
+if [ -L "$HOST_DIR/$HOST_NAME" ] && [ -d "$HOST_DIR/$HOST_NAME" ]; then
+    EXISTING=$(basename "$(readlink "$HOST_DIR/$HOST_NAME")")
+fi
+while read -r t k; do
+    [ -n "${t:-}" ] || continue
+    il="$KEY_DIR/$(get_key_hash "$t $k")"
+    [ -L "$il" ] && [ -d "$il" ] || continue
+    owner=$(basename "$(readlink "$il")")
+    if [ -n "$EXISTING" ] && [ "$owner" != "$EXISTING" ]; then
+        warn "$HOST_NAME is registered to one stored host, but the server presents a key stored for another."
+        warn "If $HOST_NAME now points at a different machine, remove the old entry first: ssh-del <user>@$HOST_NAME"
+        err "SECURITY WARNING: the server's keys do not match $HOST_NAME. Nothing was changed."
+    fi
+    EXISTING="$owner"
+done <<< "$SCAN_KEYS"
+if [ -z "$EXISTING" ] && [ -d "$UUID_DIR/$UUID" ]; then EXISTING="$UUID"; fi
+[ -n "$EXISTING" ] && UUID="$EXISTING"
+CANONICAL="$UUID_DIR/$UUID"
+
+# Connections before the host's own pin files exist are pinned to the scan.
+mkdir -p -m 700 "$BASE_DIR/tmp"
+SCAN_PIN=$(mktemp "$BASE_DIR/tmp/pin.XXXXXX") || err "Cannot create a temporary file."
+trap 'rm -f "$SCAN_PIN"' EXIT
+write_scan_pin "$SCAN_PIN" "$SCAN_KEYS"
+
 # --- Auth Check ---
-if ! check_key_auth_support "$USER_HOST_ARG"; then
+if ! check_key_auth_support "$USER_HOST_ARG" "$SCAN_PIN"; then
     warn "Host does NOT appear to support publickey authentication."
     read -p "Continue anyway? (y/N) " CONT
     if [[ "$CONT" != "y" && "$CONT" != "Y" ]]; then
@@ -70,29 +121,20 @@ if ! check_key_auth_support "$USER_HOST_ARG"; then
     fi
 fi
 
-# --- Scan & Verify ---
-RAW_SCAN=$(get_full_host_scan "$HOST_NAME")
-if [ -z "$RAW_SCAN" ]; then
-    err "Scan failed. Host unreachable or blocked."
-fi
-SCAN_SORTED=$(echo "$RAW_SCAN" | sort)
-UUID=$(get_host_uuid_from_scan_data "$SCAN_SORTED")
-CANONICAL="$UUID_DIR/$UUID"
-
 if [ -d "$CANONICAL" ]; then
     info "Known host identity. Verifying..."
-    
-    # Compare keys only (ignore hostname/IP in first column)
-    SCAN_KEYS=$(echo "$SCAN_SORTED" | awk '{$1=""; print $0}' | sort)
-    STORED_KEYS=$(cat "$CANONICAL/known_host_keys" | awk '{$1=""; print $0}' | sort)
 
-    if [ "$SCAN_KEYS" != "$STORED_KEYS" ]; then
+    # Compare keys only (the host column is informational; old stores have none)
+    STORED_KEYS=$(stored_host_keys "$CANONICAL/known_host_keys" | sort)
+
+    if [ "$(printf '%s\n' "$SCAN_KEYS" | sort)" != "$STORED_KEYS" ]; then
         warn "Diff between new scan (left) and stored keys (right):"
-        diff <(echo "$SCAN_SORTED") "$CANONICAL/known_host_keys" || true
-        
+        diff <(printf '%s\n' "$SCAN_KEYS" | sort) <(printf '%s\n' "$STORED_KEYS") || true
+
         warn "If you expected this (the server was reinstalled or re-keyed), check the new"
         warn "fingerprint with the server itself, then accept it with: ssh-rotate $HOST_NAME"
-        err "SECURITY WARNING: Host keys have changed! Possible MITM."
+        warn "If $HOST_NAME now points at a different machine, remove the old entry first: ssh-del <user>@$HOST_NAME"
+        err "SECURITY WARNING: Host keys have changed! Possible MITM. Nothing was changed."
     else
         info "Host verification passed."
         # Keys verified identical; refresh the (informational) hostname column
@@ -244,8 +286,30 @@ write_host_pin "$CANONICAL" || err "Could not write host pin files in $CANONICAL
 # --- Finishing Up ---
 if [ "$NO_CONNECT" -eq 0 ]; then
     if [ -f "$KEY_FILE.pub" ]; then
-        info "Copying key..."
-        ssh-copy-id -i "$KEY_FILE.pub" -o UserKnownHostsFile="$CANONICAL/known_host_keys" -o StrictHostKeyChecking=yes "$USER_HOST_ARG"
+        PIN_OPTS=(-o UserKnownHostsFile="$CANONICAL/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes)
+        if [ -L "$KEY_FILE" ]; then
+            # Template keys (hardware, OpenPubKey) may need a touch or a
+            # certificate to sign; let ssh-copy-id do its own check.
+            info "Copying key..."
+            ssh-copy-id ${SSH_CFG[@]+"${SSH_CFG[@]}"} -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
+        else
+            # ssh-copy-id's own "already installed?" check logs in with the new
+            # key AND any other key ssh offers, so a working ordinary key made it
+            # skip the install without saying so. Ask instead whether the server
+            # accepts exactly this key (its fingerprint), offering nothing else:
+            # no agent, no host-key helper (so no fallback keys), only -i.
+            NEW_FP=$(ssh-keygen -l -f "$KEY_FILE.pub" | awk '{print $2}')
+            PROBE=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -v -i "$KEY_FILE" -o KnownHostsCommand=none \
+                -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+                -o PreferredAuthentications=publickey -o ControlMaster=no -o ControlPath=none \
+                -o ConnectTimeout=10 "${PIN_OPTS[@]}" -- "$USER_HOST_ARG" true 2>&1 </dev/null || true)
+            if printf '%s\n' "$PROBE" | awk -v fp="$NEW_FP" '/Server accepts key:/ { for (i = 1; i <= NF; i++) if ($i == fp) ok = 1 } END { exit !ok }'; then
+                info "Key already installed on the host."
+            else
+                info "Copying key..."
+                ssh-copy-id ${SSH_CFG[@]+"${SSH_CFG[@]}"} -f -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
+            fi
+        fi
     else
         if [ -f "$KEY_FILE-cert.pub" ]; then
              warn "Certificate found. Assuming server trusts CA. Skipping copy."
@@ -270,4 +334,5 @@ if [ "$NO_CONNECT" -eq 1 ]; then
 fi
 
 info "Connecting..."
-exec ssh -o UserKnownHostsFile="$CANONICAL/known_host_keys" -o StrictHostKeyChecking=yes "$USER_HOST_ARG"
+rm -f "$SCAN_PIN"    # exec skips the EXIT trap
+exec ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -o UserKnownHostsFile="$CANONICAL/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes "$USER_HOST_ARG"

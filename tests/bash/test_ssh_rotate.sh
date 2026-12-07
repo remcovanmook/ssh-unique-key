@@ -186,13 +186,13 @@ run alpha.test
 check "exit 0" [ "$STATUS" -eq 0 ]
 check "used the configured address and port" grep -qE -- "-p 2222 .*10\.9\.8\.7" "$FAKE_SCAN.args"
 
-new_case "a host behind a jump host is refused, not scanned directly"
+new_case "a host behind a jump host is scanned through it, never directly"
 add_host a alpha.test
-printf 'Host alpha.test\n    ProxyJump jump.test\n' > "$HOME/.ssh/config"
+printf 'Host alpha.test\n    ProxyJump jump.invalid\n' > "$HOME/.ssh/config"
 run alpha.test
-check "exit non-zero" [ "$STATUS" -ne 0 ]
-check "says why" grep -q "proxyjump" <<<"$OUT"
-refute "scanned anyway" [ -s "$FAKE_SCAN.args" ]
+check "exit non-zero (the jump host does not exist)" [ "$STATUS" -ne 0 ]
+check "says it goes through the jump host" grep -q "via proxyjump jump.invalid" <<<"$OUT"
+refute "scanned the host directly" [ -s "$FAKE_SCAN.args" ]
 
 new_case "names that are not provisioned hosts are refused"
 add_host a alpha.test

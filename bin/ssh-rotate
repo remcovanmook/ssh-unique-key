@@ -183,18 +183,15 @@ G=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -G -- "$NAME" 2>/dev/null </dev/null) ||
     err "ssh cannot parse its configuration for $NAME."
 HN=$(printf '%s\n' "$G" | awk '$1 == "hostname" {print $2; exit}')
 PORT=$(printf '%s\n' "$G" | awk '$1 == "port" {print $2; exit}')
-PROXY=$(printf '%s\n' "$G" | awk '($1 == "proxyjump" || $1 == "proxycommand") && $2 != "none" {print $1; exit}')
-if [ -n "$PROXY" ]; then
-    err "$NAME is reached through a $PROXY; scanning through it is not supported yet. Nothing changed."
-fi
-is_valid_hostname "$HN" || err "Cannot scan $NAME: its address ($HN) is not supported yet."
+PROXY=$(printf '%s\n' "$G" | awk '($1 == "proxyjump" || $1 == "proxycommand") && $2 != "none" {print $1" "$2; exit}')
 case "$PORT" in ''|*[!0-9]*) err "Cannot scan $NAME: bad port ($PORT)." ;; esac
 [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || err "Cannot scan $NAME: bad port ($PORT)."
 
-info "Scanning $NAME ($HN, port $PORT)..."
-SCAN=$(ssh-keyscan -T 10 -p "$PORT" -- "$HN" 2>/dev/null |
-    awk '$1 !~ /^#/ && NF >= 3 && $3 ~ /^AAAA/ {print $2" "$3}' | sort -u)
-[ -n "$SCAN" ] || err "Scan failed: $HN did not answer on port $PORT. Nothing changed."
+info "Scanning $NAME ($HN, port $PORT${PROXY:+, via $PROXY})..."
+SCAN_RC=0
+SCAN=$(scan_host_keys "$NAME") || SCAN_RC=$?
+[ "$SCAN_RC" -eq 2 ] && err "$NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer. Nothing changed."
+[ -n "$SCAN" ] || err "Scan failed: $NAME did not answer. Nothing changed."
 STORED=$(stored_host_keys "$OLD_DIR/known_host_keys" | sort -u)
 
 if [ "$SCAN" = "$STORED" ]; then
@@ -239,7 +236,7 @@ SCAN_FPS=""; ADDED_FPS=""; SUMMARY_REMOVED=""; SUMMARY_ADDED=""
     echo ""
     echo "Host key change for $NAME"
     echo "  names:   $NAMES"
-    echo "  address: $HN port $PORT"
+    echo "  address: $HN port $PORT${PROXY:+ (via $PROXY)}"
     echo ""
 } >&2
 while IFS= read -r k; do

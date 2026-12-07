@@ -57,6 +57,9 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
 - **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. *`ssh-rotate` resolved: rebuilt as the host-key change command (§7).* `ssh-template-rotate` is still a stub, rebuilt in Phase 5.
+- **W15: `ssh-new` could silently skip installing the new key.** *(Resolved; §7 step 12.)* When the user's ordinary key already logged in, `ssh-copy-id`'s "already installed?" check succeeded with that key and skipped the install.
+- **W16: a re-keyed server under a registered name was provisioned as a new host.** *(Resolved; §7 step 4.)* `ssh-new` looked hosts up only by the UUID derived from the scan, so a completely different key set produced a fresh identity and silently repointed the registered name at it.
+- **W17: `ssh-new` scanned port 22 directly**, ignoring the port, address and jump host ssh would use, and its first probe could stop at an interactive host-key prompt. *(Resolved; §7 steps 2 and 5.)*
 - **W14: backups were plaintext and restore trusted the archive.** *(Resolved.)* `ssh-backup` wrote every private key into an unencrypted tarball in `$HOME` with the default mode, while the README called it encrypted. `ssh-restore` extracted the archive straight into `~/.ssh` and left pin files and links pointing at the old machine's paths. See §1 "Not a key escrow".
 - **W12: commands could not find their include files when started from `~/bin`.** *(Resolved.)* Introduced when the installer stopped linking `_*.inc.sh` into `~/bin`: every command located its includes next to the name it was started by. Each command now follows its link to its real location first, and the installer test starts every command through its `~/bin` link.
 - **W13: `ssh-new` nested a link inside the host directory when re-run for a known name** (`ln -sf` without `-n` on an existing link to a directory). *(Resolved.)* The stray links were enumerated as users by `ssh-user-rotate --all`, which then reported a failure per host. Fixed in `ssh-new`, skipped by every user enumeration, removed by `install.sh`, reported by `ssh-doctor`.
@@ -327,16 +330,22 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
 
 ```text
  1. Parse args (template, legacy, comment, key-comment, no-connect)
- 2. Pre-flight: probe publickey-auth support; warn-and-confirm if absent
- 3. ssh-keyscan host  →  RAW_SCAN  →  sort  →  SCAN_SORTED
- 4. UUID = sha256(best-key-in(SCAN_SORTED))
- 5. If host-uuid/UUID/ exists:
-       diff SCAN_SORTED against known_host_keys (modulo first column)
-       mismatch → ABORT with security warning
-       match    → rewrite known_host_keys with SCAN_SORTED (same keys;
-                  refreshes the hostname column to the current target)
-    Else:
-       create host-uuid/UUID/ (0700); write known_host_keys
+ 2. scan_host_keys host: reached the way ssh reaches the name (HostName,
+    Port from `ssh -G`). Direct: ssh-keyscan -p <port> <hostname>. Through
+    ProxyJump / ProxyCommand: ssh itself connects once per key type and
+    ssh-unique-key-conn records the key it is shown (KnownHostsCommand
+    `capture`); verification is made to fail, nothing is authenticated
+ 3. UUID = sha256(best scanned key)
+ 4. Find the host if it is already stored — by its registered name
+    (by-host/), by any scanned key in the index (by-key/), or by the UUID.
+    Name and index naming different hosts → ABORT. A found host's stored
+    keys must equal the scan, else ABORT pointing at ssh-rotate / ssh-del.
+    (A re-keyed server can therefore never slip in as a "new" host under a
+    name that is already registered.)
+ 5. Pre-flight, pinned to the scan: probe publickey-auth support
+    (BatchMode, never prompts); warn-and-confirm if absent
+ 6. Existing host: rewrite known_host_keys (same keys; refreshes the
+    informational host column). New host: create host-uuid/UUID/ (0700)
  6. Create host-uuid/UUID/<user>/ (0700)
  7. If <user>/identity absent:
        If --template:
@@ -350,11 +359,14 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
        Match host %h exec "cat ~/.ssh/unique_keys/host-uuid/UUID/notice.txt"
     No interpolation of user text into the config file (W2 fix).
 11. write_host_pin: generate known_hosts.pin and pinned.conf (§6)
-12. ssh-copy-id -o UserKnownHostsFile=host-uuid/UUID/known_host_keys
-                -o StrictHostKeyChecking=yes
-    (unless --no-connect or cert-only auth; pins the deployment connection
-    to exactly the keys the UUID was derived from — a MITM appearing
-    between the scan and the copy aborts here)
+12. Install the key (unless --no-connect or cert-only auth), every
+    connection pinned to host-uuid/UUID/known_hosts.pin:
+      already installed? — a login offering ONLY the new key (no agent, no
+      host-key helper, -i) whose fingerprint ssh reports as accepted
+      no → ssh-copy-id -f
+    (ssh-copy-id's own check also offers every other key ssh has, so a
+    working ordinary key made it skip the install silently; W15.
+    Template keys keep ssh-copy-id's own check: they may need a touch.)
 13. Symlink by-host/<host> → host-uuid/UUID
 14. index_host_keys: for each stored key, symlink
     by-key/<sha256("<type> <base64>")> → host-uuid/UUID
@@ -425,7 +437,7 @@ Strict pinning (§6) means a reinstalled or re-keyed server is refused until its
  2. Finish an interrupted earlier change if rehost.journal exists
  3. Refuse while an identity rotation on the host is unfinished
  4. Resolve where ssh connects: HostName and Port from `ssh -G <host>`
-    (refuses ProxyJump / ProxyCommand: ssh-keyscan cannot go through them)
+    (through ProxyJump / ProxyCommand via scan_host_keys, as in ssh-new)
  5. ssh-keyscan -p <port> <hostname>  →  SCAN; identical to stored → done
  6. Refuse if any scanned key is indexed to ANOTHER provisioned host
  7. Show every key: removed / added / unchanged, with SHA256 fingerprints,
@@ -451,7 +463,7 @@ Strict pinning (§6) means a reinstalled or re-keyed server is refused until its
 
 **What it relies on.** The scan is unauthenticated against the old keys by definition — the old keys are what changed. The defence is the fingerprint check by the user, against a channel the network attacker does not control. `--expect` exists so that check can be scripted without weakening it: a fingerprint the user did not supply is never accepted.
 
-**Limits.** Hosts reached through `ProxyJump` or `ProxyCommand` are refused rather than scanned directly; so are IPv6 literals. Per-host options the scan cannot see (e.g. `HostKeyAlias`) are not taken into account.
+**Limits.** Scanning through `ProxyJump` or `ProxyCommand` needs OpenSSH 8.5 or newer (`KnownHostsCommand`). Per-host options the scan cannot see (e.g. `HostKeyAlias`) are not taken into account.
 
 ### `ssh-del [user@]host`
 
