@@ -83,7 +83,7 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-template` | Manage key templates (standard, hardware, or OpenPubKey). |
 | `ssh-rotate` | Accept new host keys for a provisioned host after it was reinstalled or re-keyed. Shows old and new fingerprints and asks you to confirm (or `--expect <fingerprint>` verified out of band); your keys for the host are kept. |
 | `ssh-user-rotate` | Rotate identity keys — one (`user@host`), per host (`--host`), or all (`--all`) — to the strongest type each host accepts. `--upgrade` limits it to keys that would get stronger; `--dry-run` shows the plan. `--host`/`--all` ask before rotating (or take `--yes`). |
-| `ssh-template-rotate` | *Disabled* — the shipped implementation was broken; rebuilt in refactor Phase 5. |
+| `ssh-template-rotate` | Replace a template's keys on every server whose logins use it, all or nothing: the old key is removed only after every server accepted the new one. `--dry-run` lists the logins. Hardware-key and OpenPubKey templates are refreshed differently (new key or new sign-in). |
 | `ssh-backup` | Archive the key store, encrypted with GnuPG (passphrase, or `--recipient` for a GnuPG key). Plaintext only with an explicit `--no-encrypt`. The file is private (0600) and never overwrites an existing one. |
 | `ssh-restore` | Restore a backup, also onto another machine or user. The archive is checked before anything is replaced, and the current store is kept as `unique_keys.pre-restore-<time>`. |
 | `ssh-history` | View the operations log (recent entries by default; `keys <host>`, `templates`). |

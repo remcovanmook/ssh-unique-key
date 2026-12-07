@@ -56,7 +56,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W3: Triple command-construction.** The same operations are assembled three times: bash CLI argv, Python `subprocess.run` argv, shell-script strings in `launch_terminal_script`. Three opportunities for inconsistent escaping.
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
-- **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. *`ssh-rotate` resolved: rebuilt as the host-key change command (§7).* `ssh-template-rotate` is still a stub, rebuilt in Phase 5.
+- **W9: `ssh-rotate` and `ssh-template-rotate` referenced undefined helpers** and were unrunnable. *(Resolved: both rebuilt; §7.)*
 - **W15: `ssh-new` could silently skip installing the new key.** *(Resolved; §7 step 12.)* When the user's ordinary key already logged in, `ssh-copy-id`'s "already installed?" check succeeded with that key and skipped the install.
 - **W16: a re-keyed server under a registered name was provisioned as a new host.** *(Resolved; §7 step 4.)* `ssh-new` looked hosts up only by the UUID derived from the scan, so a completely different key set produced a fresh identity and silently repointed the registered name at it.
 - **W17: `ssh-new` scanned port 22 directly**, ignoring the port, address and jump host ssh would use, and its first probe could stop at an interactive host-key prompt. *(Resolved; §7 steps 2 and 5.)*
@@ -475,6 +475,32 @@ Strict pinning (§6) means a reinstalled or re-keyed server is refused until its
 
 **Limits.** Scanning through `ProxyJump` or `ProxyCommand` needs OpenSSH 8.5 or newer (`KnownHostsCommand`). Per-host options the scan cannot see (e.g. `HostKeyAlias`) are not taken into account.
 
+### `ssh-template-rotate <template>` — a shared template key
+
+A template key is shared by every login linked to it, and each login works only while its server accepts the template's *current* key. Rotation is therefore all or nothing:
+
+```text
+1. Refuse OpenPubKey (new sign-in) and hardware-key (new device) templates
+2. Find the linked logins: every host-uuid/*/<user>/identity link that
+   resolves into templates/<name>/; each needs a host name to connect to
+3. Generate new keys in templates/<name>/.next/, copy the old public keys
+   to .next/old/, write .next/PHASE = installed
+4. On every login: install the new public key (REMOTE_ADD, authenticating
+   with the current key), then require a login accepted for the new key's
+   fingerprint
+5. Any failure → remove the new key again from every server (REMOTE_DEL, with
+   the current key), delete .next/: nothing changed anywhere. Stop
+6. PHASE = retiring. On every login: remove the old key, keeping the new one
+   (REMOTE_REMOVE, with the new key); a failure here is reported with the
+   fingerprint left behind, never undone
+7. Swap the template's files (private, then public) — every linked login
+   switches at once; delete .next/; log_event template-rotate
+```
+
+**Recovery.** An interrupted run is recognised by `.next/`. In phase `installed` the old key still works everywhere, so it is rolled back and a fresh rotation starts. In phase `retiring` old keys may already be gone, so it is *finished* — rolling back then could leave a server accepting neither key.
+
+Every connection offers only the one key (`-i`, `IdentitiesOnly`, no agent, no host-key helper) and is pinned to the host's `known_hosts.pin`.
+
 ### `ssh-del [user@]host`
 
 ```text
@@ -638,7 +664,7 @@ ssh-unique-key/
 │   ├── ssh-template
 │   ├── ssh-rotate               accept new host keys for a provisioned host
 │   ├── ssh-user-rotate
-│   ├── ssh-template-rotate      (rebuilt in Phase 5)
+│   ├── ssh-template-rotate      replace a template's keys on every linked server
 │   ├── ssh-backup
 │   ├── ssh-restore
 │   ├── ssh-history
