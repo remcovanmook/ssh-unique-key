@@ -42,7 +42,7 @@ class BulkRotationTest(unittest.TestCase):
         status, _ctype, body, _headers = handlers.api_rotate_plan(None)
         data = json.loads(body)
         self.assertEqual(status, 200)
-        self.assertEqual(self._argv(), ["--all", "--upgrade", "--json", "--dry-run"])
+        self.assertEqual(self._argv(), ["--all", "--upgrade", "--json", "--yes", "--dry-run"])
         self.assertTrue(data["ok"])
         self.assertEqual([i["target"] for i in data["items"]], ["root@a.test"])
         self.assertEqual(data["summary"]["planned"], 1)
@@ -50,7 +50,7 @@ class BulkRotationTest(unittest.TestCase):
 
     def test_upgrade_is_not_a_dry_run(self):
         handlers.api_rotate_upgrade(None)
-        self.assertEqual(self._argv(), ["--all", "--upgrade", "--json"])
+        self.assertEqual(self._argv(), ["--all", "--upgrade", "--json", "--yes"])
 
     def test_missing_summary_is_an_error(self):
         self._write("#!/bin/sh\necho boom >&2\nexit 1\n")

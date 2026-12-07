@@ -40,9 +40,9 @@ Options:
   -i <archive>            The archive (same as giving it as an argument)
   --passphrase-file <f>   Read the passphrase from a file (for scripts)
   --yes                   Do not ask for confirmation
-  -V, --verbose           Enable verbose output
+  -v, --verbose           Enable verbose output
   -h, --help              Show this help message
-  -v, --version           Show version information
+  -V, --version           Show version information
 EOF
     exit "${1:-0}"
 }
@@ -51,8 +51,8 @@ INPUT_FILE=""; PASSFILE=""; ASSUME_YES=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         -i) [ "$#" -ge 2 ] || usage 1; INPUT_FILE="$2"; shift 2 ;;
         --passphrase-file) [ "$#" -ge 2 ] || usage 1; PASSFILE="$2"; shift 2 ;;
         --yes) ASSUME_YES=1; shift ;;

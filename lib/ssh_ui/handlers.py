@@ -119,8 +119,11 @@ def api_user_rotate(req):
 
 
 def _bulk_rotation(*flags):
-    """Run ssh-user-rotate over every identity; one JSON object per line."""
-    result = run_cli("ssh-user-rotate", "--all", "--upgrade", "--json", *flags,
+    """Run ssh-user-rotate over every identity; one JSON object per line.
+
+    The browser has already asked for confirmation, hence --yes.
+    """
+    result = run_cli("ssh-user-rotate", "--all", "--upgrade", "--json", "--yes", *flags,
                      timeout=3600)
     items, summary = [], None
     for line in result["stdout"].splitlines():

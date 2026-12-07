@@ -326,7 +326,7 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 1. ~~**Rebuild [`ssh-rotate`](bin/ssh-rotate)**~~ *Done ahead of the phase (see "Host-key change" above).*
 2. **Rebuild [`ssh-template-rotate`](bin/ssh-template-rotate)** using a new `get_hosts_using_template` helper that walks `host-uuid/*/<user>/identity` symlinks and filters by template name.
 3. **Audit every script for `set -e` correctness.** Pipelines, `read` inside `while`, `grep | true`. Verify each script's intended behaviour on partial failures.
-4. **Replace `sed -i.bak` patterns with structured config helpers.** `config-set <file> <key> <value>` that reads → parses → writes atomically. Defeats the regex-escape minefield in [`ssh-conf`](bin/ssh-conf).
+4. *`ssh-conf` done (exact, case-insensitive keyword match in awk; value checked by `ssh -G` before an atomic write).* **Replace `sed -i.bak` patterns with structured config helpers.** `config-set <file> <key> <value>` that reads → parses → writes atomically. Defeats the regex-escape minefield in [`ssh-conf`](bin/ssh-conf).
 5. **Convert `cat file | while read l` to `while read l < file`.** Avoids subshell-variable-scoping pitfall.
 6. **Make every script honour `--json`.** From Phase 4 we need it on mutating scripts; in this phase finish the read-only ones (`ssh-history`, `ssh-template list`) too, for symmetry.
 

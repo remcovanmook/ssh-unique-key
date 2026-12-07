@@ -37,9 +37,9 @@ When it was the last login on that host, the host is forgotten as well.
 Options:
   --keep-remote   Delete locally only; leave the key authorized on the server
   --yes           Do not ask for confirmation
-  -V, --verbose   Enable verbose output
+  -v, --verbose   Enable verbose output
   -h, --help      Show this help message
-  -v, --version   Show version information
+  -V, --version   Show version information
 EOF
     exit "${1:-0}"
 }
@@ -54,8 +54,8 @@ KEEP_REMOTE=0; ASSUME_YES=0; POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         --keep-remote) KEEP_REMOTE=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
         -*) echo "Unknown option $1" >&2; usage 1 ;;

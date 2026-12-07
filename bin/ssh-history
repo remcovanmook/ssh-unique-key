@@ -12,72 +12,65 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
 usage() {
-    echo "Usage: ssh-history <command> [args]"
+    echo "Usage: ssh-history [command] [args]"
     echo "Commands:"
-    echo "  list [-n count]        Show recent operations"
-    echo "  keys <host>            Show history for a specific host"
+    echo "  list [-n count]        Show recent operations (the default)"
+    echo "  keys <host>            Show history for a host and its logins"
     echo "  templates [name]       Show history for templates"
-    echo "  -V, --verbose          Enable verbose output"
+    echo "  -v, --verbose          Enable verbose output"
     echo "  -h, --help             Show this help message"
-    echo "  -v, --version          Show version information"
-    exit 0
+    echo "  -V, --version          Show version information"
+    exit "${1:-0}"
 }
 
 POSITIONAL_ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
-        -*) # Handle command flags like -n here or pass through?
-            # ssh-history list -n 20
-            # We must be careful not to consume flags meant for subcommands if they overlap
-            # But currently only -V -h -v are global.
-            # If it's a subcommand flag, we push it to positional args.
-            POSITIONAL_ARGS+=("$1"); shift ;;
-        *) POSITIONAL_ARGS+=("$1"); shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
+        *) POSITIONAL_ARGS+=("$1"); shift ;;    # subcommand flags such as -n
     esac
 done
-set -- "${POSITIONAL_ARGS[@]}"
+set -- ${POSITIONAL_ARGS[@]+"${POSITIONAL_ARGS[@]}"}
 
-if [ "$#" -lt 1 ]; then usage; fi
-COMMAND="$1"
-shift
+# No command: the recent operations, which is what people usually want.
+COMMAND="${1:-list}"
+[ "$#" -gt 0 ] && shift
 
-format_log() {
-    column -t -s '|'
+if [ ! -s "$LOG_FILE" ]; then
+    echo "No operations recorded yet."
+    exit 0
+fi
+
+# show FILTER [ARG] — print matching entries as a table. Filters compare
+# fields exactly (awk), never as patterns built from user input.
+show() {
+    {
+        echo "TIMESTAMP|USER|ACTION|TARGET|DETAILS"
+        awk -F'|' -v f="$1" -v a="${2:-}" '
+            f == "all" { print; next }
+            f == "host" { t = $4; if (t == a || substr(t, length(t) - length(a)) == "@" a) print; next }
+            f == "template" { if (index($3, "template-") == 1 && (a == "" || $4 == a)) print }
+        ' "$LOG_FILE"
+    } | column -t -s '|'
 }
 
 case "$COMMAND" in
     list)
         COUNT="20"
-        if [ "$1" == "-n" ] && [ -n "$2" ]; then
-            COUNT="$2"
-        fi
-        echo "TIMESTAMP | USER | ACTION | TARGET | DETAILS"
-        echo "---|---|---|---|---"
-        tail -n "$COUNT" "$LOG_FILE" | format_log
+        if [ "${1:-}" == "-n" ]; then COUNT="${2:-}"; fi
+        case "$COUNT" in ''|*[!0-9]*) err "-n takes a number." ;; esac
+        { echo "TIMESTAMP|USER|ACTION|TARGET|DETAILS"; tail -n "$COUNT" "$LOG_FILE"; } | column -t -s '|'
         ;;
-    
     keys)
-        HOST="$1"
-        if [ -z "$HOST" ]; then usage; fi
-        echo "History for host: $HOST"
-        echo "TIMESTAMP | USER | ACTION | TARGET | DETAILS"
-        grep "|$HOST|" "$LOG_FILE" | format_log
+        [ -n "${1:-}" ] || usage 1
+        echo "History for host: $1"
+        show host "$1"
         ;;
-        
     templates)
-        TEMPLATE="$1"
-        if [ -z "$TEMPLATE" ]; then
-            echo "Template Operations:"
-            echo "TIMESTAMP | USER | ACTION | TARGET | DETAILS"
-            grep "|template-" "$LOG_FILE" | format_log
-        else
-            echo "History for template: $TEMPLATE"
-            echo "TIMESTAMP | USER | ACTION | TARGET | DETAILS"
-            grep -E "$TEMPLATE" "$LOG_FILE" | format_log
-        fi
+        if [ -z "${1:-}" ]; then echo "Template operations:"; else echo "History for template: $1"; fi
+        show template "${1:-}"
         ;;
-    *) usage ;;
+    *) usage 1 ;;
 esac

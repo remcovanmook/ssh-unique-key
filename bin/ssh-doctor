@@ -28,9 +28,9 @@ key store, and explains how to fix anything it finds. Changes nothing.
 
 Options:
   -q, --quiet     Show only problems and warnings
-  -V, --verbose   Enable verbose output
+  -v, --verbose   Enable verbose output
   -h, --help      Show this help message
-  -v, --version   Show version information
+  -V, --version   Show version information
 
 Exit status is 1 if anything is broken, 0 otherwise.
 EOF
@@ -41,8 +41,8 @@ QUIET=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -h|--help) usage 0 ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         -q|--quiet) QUIET=1; shift ;;
         *) echo "Unknown argument $1" >&2; usage 1 ;;
     esac

@@ -22,9 +22,9 @@ usage() {
     echo "  generate-opk <name>   Generate OpenPubKey (opkssh) identity"
     echo "  edit-config <name>    Edit template config"
     echo "  remove <name>         Remove template"
-    echo "  -V, --verbose         Enable verbose output"
+    echo "  -v, --verbose         Enable verbose output"
     echo "  -h, --help            Show this help message"
-    echo "  -v, --version         Show version information"
+    echo "  -V, --version         Show version information"
     exit 0
 }
 
@@ -33,8 +33,8 @@ POSITIONAL_ARGS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help) usage ;;
-        -v|--version) show_version ;;
-        -V|--verbose) VERBOSE=1; shift ;;
+        -V|--version) show_version ;;
+        -v|--verbose) VERBOSE=1; shift ;;
         -*) err "Unknown option $1"; usage ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
