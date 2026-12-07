@@ -1,5 +1,19 @@
 #!/bin/bash
-set -e
+# ssh-del — stop using a login: remove its key from the server, then delete
+# it locally. When the last login on a host goes, the host is forgotten too
+# (its names, its host-key index entries and its stored host keys).
+#
+#   * The host is found by its registered name; nothing is scanned.
+#   * The key is removed from the server's authorized_keys by logging in with
+#     that same key, over a connection pinned to the stored host keys. The
+#     remote side runs a fixed script and receives the key on stdin; nothing
+#     is interpolated into a command.
+#   * Only then is the key deleted locally. If the server cannot be reached,
+#     that is said plainly, with the fingerprint left behind on it.
+#
+# Written for /bin/bash 3.2 (macOS). No `set -e`: every step is checked.
+set -u
+umask 077
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -10,88 +24,149 @@ done
 SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
+# shellcheck source=./_validators.inc.sh
+source "${SCRIPT_DIR}/_validators.inc.sh"
 
 usage() {
-    echo "Usage: ssh-del [user@]hostname"
-    echo "  -V, --verbose       Enable verbose output"
-    echo "  -h, --help          Show this help message"
-    echo "  -v, --version       Show version information"
-    exit 0
+    cat <<'EOF'
+Usage: ssh-del [options] [user@]host
+
+Removes your key for user@host from the server, then deletes it locally.
+When it was the last login on that host, the host is forgotten as well.
+
+Options:
+  --keep-remote   Delete locally only; leave the key authorized on the server
+  --yes           Do not ask for confirmation
+  -V, --verbose   Enable verbose output
+  -h, --help      Show this help message
+  -v, --version   Show version information
+EOF
+    exit "${1:-0}"
 }
 
-POSITIONAL_ARGS=()
-while [[ $# -gt 0 ]]; do
+# Remove one authorized_keys line: stdin = "<type> <base64>". Exits 0 when
+# the key is gone (or was not there), 2 on failure. Constant; run as
+# exec sh -c '<this>'.
+# shellcheck disable=SC2016
+REMOTE_DEL='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r k; [ -n "$k" ] || exit 2; [ -f "$f" ] || exit 0; grep -qF -- "$k" "$f" || exit 0; t="$f.del.$$"; grep -vF -- "$k" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
+
+KEEP_REMOTE=0; ASSUME_YES=0; POSITIONAL=()
+while [ "$#" -gt 0 ]; do
     case "$1" in
-        -h|--help) usage ;;
+        -h|--help) usage 0 ;;
         -v|--version) show_version ;;
         -V|--verbose) VERBOSE=1; shift ;;
-        -*) err "Unknown option $1"; usage ;;
-        *) POSITIONAL_ARGS+=("$1"); shift ;;
+        --keep-remote) KEEP_REMOTE=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
+        -*) echo "Unknown option $1" >&2; usage 1 ;;
+        *) POSITIONAL+=("$1"); shift ;;
     esac
 done
-set -- "${POSITIONAL_ARGS[@]}"
+[ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+ARG="${POSITIONAL[0]}"
+case "$ARG" in
+    *@*) USER_NAME=$(validate_user "${ARG%@*}") || exit 1; HOST_NAME=$(validate_hostname "${ARG#*@}") || exit 1 ;;
+    *)   USER_NAME=$(validate_user "$(id -un)") || exit 1; HOST_NAME=$(validate_hostname "$ARG") || exit 1 ;;
+esac
+TARGET="$USER_NAME@$HOST_NAME"
 
-if [ "$#" -ne 1 ]; then usage; fi
+confirm() { # confirm QUESTION — true on "y"
+    [ "$ASSUME_YES" -eq 1 ] && return 0
+    [ -t 0 ] || err "Confirmation needed: run it at a terminal, or pass --yes. Nothing was changed."
+    local a=""
+    read -r -p "$1 (y/N) " a
+    [ "$a" = "y" ] || [ "$a" = "Y" ]
+}
 
-USER_HOST_ARG="$1"
-HOST_NAME=$(get_host_from_arg "$USER_HOST_ARG")
-USER_NAME=$(get_user_from_arg "$USER_HOST_ARG")
-
-echo "Scanning $HOST_NAME..."
-RAW_SCAN=$(get_full_host_scan "$HOST_NAME" 2>/dev/null)
-
-if [ -z "$RAW_SCAN" ]; then
-    HOST_SYMLINK="$HOST_DIR/$HOST_NAME"
-    if [ -L "$HOST_SYMLINK" ]; then
-        CANONICAL=$(readlink -f "$HOST_SYMLINK")
-        UUID=$(basename "$CANONICAL")
-    else
-        err "Host unreachable and no symlink found."
-    fi
-else
-    SCAN_SORTED=$(echo "$RAW_SCAN" | sort)
-    UUID=$(get_host_uuid_from_scan_data "$SCAN_SORTED")
-    CANONICAL="$UUID_DIR/$UUID"
-fi
-
-if [ ! -d "$CANONICAL" ]; then
-    err "No identity found."
-fi
-
-USER_KEY_DIR="$CANONICAL/$USER_NAME"
-if [ ! -d "$USER_KEY_DIR" ]; then
-    err "No keys for '$USER_NAME'."
-fi
-
-read -p "Delete keys for $USER_NAME@$HOST_NAME? (y/N) " c
-if [[ "$c" != "y" && "$c" != "Y" ]]; then exit 0; fi
-
-rm -rf "$USER_KEY_DIR"
-echo "Removed keys for user."
-log_event "delete-user" "$USER_HOST_ARG" "Removed keys for user"
-
-OTHER_USERS=$(find "$CANONICAL" -mindepth 1 -maxdepth 1 -type d)
-if [ -n "$OTHER_USERS" ]; then
-    echo "Other users exist. Host identity preserved."
+# --- Which login is this? -------------------------------------------------------
+LINK="$HOST_DIR/$HOST_NAME"
+if [ -d "$LINK" ] && [ ! -L "$LINK" ]; then
+    # A hand-made entry: there is no pinned host to talk to.
+    [ -d "$LINK/$USER_NAME" ] || err "No key for $TARGET."
+    confirm "Delete the hand-made key for $TARGET (local only)?" || { info "Nothing deleted."; exit 0; }
+    rm -rf "${LINK:?}/$USER_NAME" || err "Could not delete $LINK/$USER_NAME."
+    rmdir "$LINK" 2>/dev/null
+    log_event "delete-user" "$TARGET" "Hand-made entry, local only"
+    info "Deleted the hand-made key for $TARGET."
     exit 0
 fi
-
-echo "Last user removed. Cleaning host..."
-if [ -L "$HOST_DIR/$HOST_NAME" ]; then
-    rm "$HOST_DIR/$HOST_NAME"
+[ -L "$LINK" ] || err "$HOST_NAME is not a provisioned host."
+UUID=$(basename "$(readlink "$LINK")")
+is_valid_uuid "$UUID" || err "$LINK does not point at a host directory."
+DIR="$UUID_DIR/$UUID"
+[ -d "$DIR" ] || err "$HOST_NAME points at a missing host directory."
+USER_DIR="$DIR/$USER_NAME"
+[ -d "$USER_DIR" ] && [ ! -L "$USER_DIR" ] || err "No key for $TARGET."
+if [ -e "$USER_DIR/identity.next" ] || [ -e "$USER_DIR/.rotate.lock" ]; then
+    err "An identity rotation for $TARGET is unfinished; finish it first (ssh-user-rotate $TARGET)."
 fi
 
-unindex_host_keys "$CANONICAL"
+OTHERS=$(for d in "$DIR"/*/; do [ -d "$d" ] && [ ! -L "${d%/}" ] && [ "${d%/}" != "$USER_DIR" ] && basename "$d"; done | grep -c .)
+NAMES=$(host_names "$UUID" | paste -sd ' ' -)
+FP=""
+[ -f "$USER_DIR/identity.pub" ] && key_info "$USER_DIR/identity.pub" && FP="$KI_FP"
+TEMPLATE=""
+[ -L "$USER_DIR/identity" ] && TEMPLATE=$(basename "$(dirname "$(readlink "$USER_DIR/identity")")")
 
-# Check for any other aliases
-ALIASES=$(find "$HOST_DIR" -type l -lname "*/$UUID")
-if [ -z "$ALIASES" ]; then
-    read -p "Delete full host identity? (y/N) " c
-    if [[ "$c" == "y" || "$c" == "Y" ]]; then
-        rm -rf "$CANONICAL"
-        echo "Deleted."
-        log_event "delete-host" "$HOST_NAME" "UUID: $UUID"
-    fi
+echo "Delete $TARGET${FP:+ (key $FP)}${TEMPLATE:+, linked to template $TEMPLATE}:" >&2
+if [ "$KEEP_REMOTE" -eq 0 ]; then
+    echo "  - remove the key from the server's authorized_keys" >&2
 else
-    echo "Aliases remain: $(echo "$ALIASES" | xargs -n1 basename)"
+    echo "  - leave the key authorized on the server (--keep-remote)" >&2
 fi
+echo "  - delete it locally${TEMPLATE:+ (the template itself is kept)}" >&2
+if [ "$OTHERS" -eq 0 ]; then
+    echo "  - forget the host: it has no other logins (names: $NAMES)" >&2
+fi
+confirm "Continue?" || { info "Nothing deleted."; exit 0; }
+
+# --- 1. Remove the key from the server ---------------------------------------------
+REMOTE_NOTE="kept on the server (--keep-remote)"
+if [ "$KEEP_REMOTE" -eq 0 ]; then
+    if [ ! -f "$USER_DIR/identity.pub" ]; then
+        REMOTE_NOTE="no public key stored, so nothing to remove remotely"
+        warn "$REMOTE_NOTE."
+    elif ! host_pin_current "$DIR"; then
+        err "$HOST_NAME's pin files are missing or out of date (run ssh-doctor). Nothing was changed."
+    else
+        ssh_config_args
+        info "Removing the key from $HOST_NAME..."
+        ERRFILE=$(mktemp) || err "Cannot create a temporary file."
+        # Log in with exactly this key, verified against the stored host keys.
+        if awk 'NR==1 {print $1" "$2}' "$USER_DIR/identity.pub" |
+            ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -i "$USER_DIR/identity" \
+                -o IdentitiesOnly=yes -o IdentityAgent=none -o KnownHostsCommand=none \
+                -o BatchMode=yes -o ConnectTimeout=10 -o ControlMaster=no -o ControlPath=none \
+                -o UserKnownHostsFile="$DIR/known_hosts.pin" -o GlobalKnownHostsFile=/dev/null \
+                -o StrictHostKeyChecking=yes -- "$TARGET" "exec sh -c '$REMOTE_DEL'" >/dev/null 2>"$ERRFILE"; then
+            REMOTE_NOTE="removed from the server"
+            info "Removed from the server."
+        else
+            reason=$(grep -v '^Pseudo-terminal' "$ERRFILE" | tail -1)
+            REMOTE_NOTE="NOT removed from the server (${reason:-unknown error})"
+            warn "Could not remove the key from $HOST_NAME: ${reason:-unknown error}"
+            warn "If the server still has it, remove this key from its authorized_keys by hand: ${FP:-unknown fingerprint}"
+            if [ "$ASSUME_YES" -eq 0 ]; then
+                rm -f "$ERRFILE"
+                confirm "Delete it locally anyway?" || { info "Nothing deleted locally."; exit 1; }
+            fi
+        fi
+        rm -f "$ERRFILE"
+    fi
+fi
+
+# --- 2. Delete locally ------------------------------------------------------------
+rm -rf "$USER_DIR" || err "Could not delete $USER_DIR."
+log_event "delete-user" "$TARGET" "Key ${FP:-?}; $REMOTE_NOTE"
+info "Deleted $TARGET locally."
+
+if [ "$OTHERS" -eq 0 ]; then
+    for l in "$HOST_DIR"/*; do
+        [ -L "$l" ] && [ "$(basename "$(readlink "$l")")" = "$UUID" ] && rm -f "$l"
+    done
+    unindex_host_keys "$DIR"
+    rm -rf "$DIR"
+    log_event "delete-host" "$HOST_NAME" "UUID: $UUID; names: $NAMES"
+    info "Forgot the host ($NAMES): it had no other logins."
+fi
+exit 0
