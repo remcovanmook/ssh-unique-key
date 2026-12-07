@@ -205,5 +205,18 @@ out=$(ssh-del --yes --name gone.test 2>&1 </dev/null); st=$?
 check "a name of a host that is gone is removed" [ "$st" -eq 0 ] && [ ! -L "$K/by-host/gone.test" ]
 check "the real host untouched" [ -L "$K/by-host/alpha.test" ] && [ -f "$D/root/identity" ]
 
+CASE="ssh-del --expect-host: refuses a name that leads to another host"
+ln -s "$D" "$K/by-host/beta.test"
+out=$(ssh-del --yes --expect-host "$(printf '%064d' 1)" --name beta.test 2>&1 </dev/null); st=$?
+check "name mode: refused" [ "$st" -ne 0 ] && grep -q "expected host" <<<"$out"
+check "name kept" [ -L "$K/by-host/beta.test" ]
+out=$(ssh-del --yes --keep-remote --expect-host "$(printf '%064d' 1)" root@beta.test 2>&1 </dev/null); st=$?
+check "login mode: refused" [ "$st" -ne 0 ] && grep -q "expected host" <<<"$out"
+check "login kept" [ -f "$D/root/identity" ]
+out=$(ssh-del --yes --expect-host "../x" --name beta.test 2>&1 </dev/null); st=$?
+check "a malformed host id is refused" [ "$st" -ne 0 ] && [ -L "$K/by-host/beta.test" ]
+out=$(ssh-del --yes --expect-host "$(basename "$D")" --name beta.test 2>&1 </dev/null); st=$?
+check "the right host: removed" [ "$st" -eq 0 ] && [ ! -e "$K/by-host/beta.test" ]
+
 export HOME="$REAL_HOME" PATH="$REAL_PATH"
 exit "$rc"

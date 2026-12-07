@@ -108,7 +108,7 @@ CASE="last login, server unreachable: reported, deleted locally, host forgotten"
 kill "$(cat "$S/A.pid")"; sleep 0.5
 out=$(ssh-del --yes --json second@alias.test 2>"$S/err" </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
-check "JSON result: remote failed, host forgotten" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["remote"]=="failed" and r["remote_error"] and r["host_forgotten"] is True, r' "$out"
+check "JSON result: remote failed, host forgotten" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["remote"]=="failed" and r["remote_error"] and chr(13) not in r["remote_error"] and r["host_forgotten"] is True, r' "$out"
 out=$(cat "$S/err")
 check "says it could not reach the server" grep -q "Could not remove the key" <<<"$out"
 check "names the fingerprint left behind" grep -qF "$(ssh-keygen -l -f "$S/hk.pub" >/dev/null; ssh-keygen -l -f /dev/stdin <<<"$SECOND_BLOB" | awk '{print $2}')" <<<"$out"

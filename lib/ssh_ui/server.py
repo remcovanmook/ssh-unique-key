@@ -80,6 +80,7 @@ ROUTES = [
     ("GET", re.compile(r"^/api/rotate/plan$"), handlers.api_rotate_plan),
     ("POST", re.compile(r"^/api/rotate/upgrade$"), handlers.api_rotate_upgrade),
     ("POST", re.compile(r"^/api/user/delete$"), handlers.api_user_delete),
+    ("POST", re.compile(r"^/api/name/delete$"), handlers.api_name_delete),
     ("POST", re.compile(r"^/api/deploy$"), handlers.api_deploy),
 ]
 
