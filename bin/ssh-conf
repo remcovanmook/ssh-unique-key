@@ -37,6 +37,7 @@ while [[ $# -gt 0 ]]; do
 done
 set -- ${POSITIONAL_ARGS[@]+"${POSITIONAL_ARGS[@]}"}
 [ "$#" -ge 1 ] || usage 1
+require_schema           # the store must be in the layout this version writes
 
 HOST_NAME=$(validate_hostname "$1") || exit 1
 OPTION="${2:-}"

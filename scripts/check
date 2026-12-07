@@ -2,7 +2,7 @@
 # Single local validation entry point (REFACTOR.md Phase 0).
 #
 #   scripts/check                # run all stages
-#   scripts/check <stage>...     # run selected stages: syntax lint vendor tests secrets
+#   scripts/check <stage>...     # run selected stages: syntax lint vendor tests fixtures secrets
 #
 # Used by developers, by the opt-in pre-push hook (scripts/install-hooks),
 # and by CI (.github/workflows/check.yml) as a thin wrapper. Stage modules
@@ -16,7 +16,7 @@ REPO_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CHECK_D="$REPO_ROOT/scripts/check.d"
 export REPO_ROOT
 
-ALL_STAGES=(syntax lint vendor tests secrets)
+ALL_STAGES=(syntax lint vendor tests fixtures secrets)
 
 if [ $# -gt 0 ]; then
     STAGES=("$@")

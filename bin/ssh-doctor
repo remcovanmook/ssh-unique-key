@@ -152,6 +152,42 @@ else
         fail "store directories open to others:$open" "chmod 700 ~/.ssh and each of these"
     fi
 
+    # The layout version (ARCHITECTURE.md §4).
+    SV=$(store_schema)
+    case "$SV" in
+        "$SSHK_SCHEMA") ok "store layout: schema $SV" ;;
+        0) ;;
+        1) fail "store layout is schema 1 (from an older version): commands that change it refuse to run" "$REINSTALL (upgrades it)" ;;
+        "?") fail "$SCHEMA_FILE is damaged (not a number)" "inspect it by hand" ;;
+        *) fail "store layout is schema $SV, newer than this version understands ($SSHK_SCHEMA)" "install the newer ssh-unique-key" ;;
+    esac
+    if [ -f "$LEGACY_LOG_FILE" ] && [ "$SV" = "$SSHK_SCHEMA" ]; then
+        fail "history.log from schema 1 is still there" "$REINSTALL (moves it into history.jsonl)"
+    fi
+    for f in "$LOG_FILE" "$SCHEMA_FILE"; do
+        [ -f "$f" ] || continue
+        case "$(file_mode "$f")" in 600|400) ;; *) warnc "${f#"$HOME"/} is readable by others ($(file_mode "$f"))" "chmod 600 '$f'" ;; esac
+    done
+    if [ -s "$LOG_FILE" ]; then
+        bad=$(grep -cv '^{"ts":"[^"]*","user":"' "$LOG_FILE")
+        [ "$bad" -eq 0 ] || warnc "$bad line(s) in history.jsonl are not history entries; ssh-history skips them" "inspect ${LOG_FILE#"$HOME"/}"
+    fi
+
+    # Every link in the store stays inside it: names and index entries point
+    # at host-uuid/<UUID>, a login's key at most into templates/.
+    STORE_P=$(cd "$BASE_DIR" && pwd -P)
+    outside=""
+    for l in "$HOST_DIR"/* "$KEY_DIR"/* "$UUID_DIR"/*/*/identity "$UUID_DIR"/*/*/identity.pub "$UUID_DIR"/*/*/identity-cert.pub; do
+        [ -L "$l" ] || continue
+        t=$(readlink "$l")
+        case "$t" in /*) ;; *) t="$(dirname "$l")/$t" ;; esac
+        tp=$(cd "$(dirname "$t")" 2>/dev/null && pwd -P) || continue      # dangling: reported below
+        case "$tp/" in "$STORE_P"/*) ;; *) outside="$outside ${l#"$BASE_DIR"/}" ;; esac
+    done
+    if [ -n "$outside" ]; then
+        fail "links that point outside the store:$outside" "remove them; a name or key must not lead out of $BASE_DIR"
+    fi
+
     if [ -f "$BASE_DIR/rehost.journal" ]; then
         fail "a host-key change was interrupted" "run ssh-host-rotate with one of the host's names to finish it"
     fi
@@ -172,6 +208,10 @@ else
             fail "$label: no usable stored host keys" "re-provision it with ssh-new"
             continue
         fi
+        # Every line must be a key: "<host> <type> <base64>" (or the old
+        # "<type> <base64>"). A line that is not is never pinned.
+        badk=$(awk '$0 !~ /^[[:space:]]*(#|$)/ && !((NF >= 3 && $3 ~ /^AAAA/) || (NF == 2 && $2 ~ /^AAAA/))' "$d/known_host_keys" | grep -c .)
+        [ "$badk" -eq 0 ] || fail "$label: $badk line(s) in known_host_keys are not host keys" "inspect '$d/known_host_keys'"
         host_pin_current "$d" || fail "$label: pin files missing or out of date, so the host is not verified" "$REINSTALL"
         [ -e "$d/trusted.conf" ] && N_TRUSTED=$((N_TRUSTED + 1))
         if grep -q '^Match host %h exec "echo -e ' "$d/config" 2>/dev/null; then
@@ -208,6 +248,9 @@ else
                     600|400) ;;
                     *) fail "$user@$label: private key is readable by others ($(file_mode "$id"))" "chmod 600 '$id'" ;;
                 esac
+                if [ -f "$id.pub" ]; then
+                    case "$(file_mode "$id.pub")" in *[2367]?|*[2367]) warnc "$user@$label: public key is writable by others" "chmod 644 '$id.pub'" ;; esac
+                fi
                 if [ -f "$id.pub" ] && key_info "$id.pub" && [ "$KI_RANK" -ge 0 ]; then
                     if [ "$KI_RANK" -lt 20 ]; then
                         warnc "$user@$label: weak key ($KI_LABEL)" "ssh-user-rotate --upgrade $user@$label"

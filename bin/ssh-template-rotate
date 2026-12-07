@@ -73,6 +73,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+require_schema           # the store must be in the layout this version writes
 NAME=$(validate_template_name "${POSITIONAL[0]}") || exit 1
 T="$TEMPLATE_DIR/$NAME"
 [ -d "$T" ] && [ ! -L "$T" ] || err "No template named $NAME."

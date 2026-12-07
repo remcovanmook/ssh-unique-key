@@ -97,6 +97,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 [ "${#POSITIONAL[@]}" -eq 1 ] || usage 1
+require_schema           # the store must be in the layout this version writes
 if [ "$ACCEPT_ADDED" -eq 1 ] && [ "${#EXPECT[@]}" -gt 0 ]; then
     err "--accept-added and --expect cannot be combined."
 fi

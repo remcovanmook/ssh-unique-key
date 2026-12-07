@@ -16,7 +16,7 @@ refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; f
 
 blob() { awk '{print $1" "$2}' "$1"; }
 sha() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
-snapshot() { (cd "$STORE" && find . -path ./conn -prune -o -print | sort | while read -r f; do printf '%s %s\n' "$(ls -ld "$f" | awk '{print $1}')" "$f"; done; cat history.log 2>/dev/null) | shasum | awk '{print $1}'; }
+snapshot() { (cd "$STORE" && find . -path ./conn -prune -o -print | sort | while read -r f; do printf '%s %s\n' "$(ls -ld "$f" | awk '{print $1}')" "$f"; done; cat history.jsonl 2>/dev/null) | shasum | awk '{print $1}'; }
 
 N=0
 new_case() {

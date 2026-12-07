@@ -124,7 +124,7 @@ done
 check "a.test logs in with the new key, through the link" logs_in a.test
 check "b.test logs in with the new key, through the link" logs_in b.test
 refute ".next left" [ -e "$TPL/.next" ]
-check "history records it" grep -q "template-rotate|work|2 login" "$K/history.log"
+check "history records it" grep -qF '"action":"template-rotate","target":"work","details":"2 login' "$K/history.jsonl"
 
 CASE="one server down: nothing changes anywhere"
 CUR="$S/cur.pub"; cp "$TPL/id_ed25519.pub" "$CUR"

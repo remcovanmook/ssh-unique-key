@@ -152,8 +152,12 @@ known)
         # pinned by name (pinned.conf) before it even starts.
         if [ -z "$registered" ] && [ -z "$handmade" ] && is_hostname "$name"; then
             if ln -s "$dir" "$K/by-host/$name" 2>/dev/null; then
-                printf '%s|%s|%s|%s|%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${USER:-}" "link-name" "$name" \
-                    "Recognised by host key; UUID: ${dir##*/}" >> "$K/history.log" 2>/dev/null
+                # One history.jsonl line (schema 2). Every field is plain:
+                # the name is a checked hostname, the UUID hex, the user
+                # reduced to safe characters.
+                printf '{"ts":"%s","user":"%s","action":"link-name","target":"%s","details":"Recognised by host key; UUID: %s"}\n' \
+                    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(printf '%s' "${USER:-}" | LC_ALL=C tr -cd 'a-zA-Z0-9._-')" \
+                    "$name" "${dir##*/}" >> "$K/history.jsonl" 2>/dev/null
             fi
         fi
         printf '%s %s %s\n' "$lookup" "$type" "$key"

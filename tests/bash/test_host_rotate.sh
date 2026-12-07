@@ -23,7 +23,7 @@ blob() { awk '{print $1" "$2}' "$1"; }
 fp() { ssh-keygen -l -f "$1" | awk '{print $2}'; }
 sha() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
 newkey() { ssh-keygen -q -t "$1" -N "" -f "$SANDBOX/$N/$2"; }
-snapshot() { (cd "$STORE" && find . -print0 | sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1, $NF}'; cat history.log 2>/dev/null) | shasum | awk '{print $1}'; }
+snapshot() { (cd "$STORE" && find . -print0 | sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1, $NF}'; cat history.jsonl 2>/dev/null) | shasum | awk '{print $1}'; }
 
 N=0
 new_case() {
@@ -32,6 +32,7 @@ new_case() {
     mkdir -p "$HOME/.ssh"
     STORE="$HOME/.ssh/unique_keys"
     mkdir -p "$STORE/host-uuid" "$STORE/by-host" "$STORE/by-key"
+    echo 2 > "$STORE/SCHEMA"                     # the current layout (as install.sh leaves it)
     export FAKE_SCAN="$SANDBOX/$N/scan"
     : > "$FAKE_SCAN"
 }
@@ -82,7 +83,7 @@ check "every other name follows" [ "$(readlink "$STORE/by-host/alias.test")" = "
 check "new key indexed" [ "$(readlink "$STORE/by-key/$(uuid_of "$NEWK")")" = "$NEW_DIR" ]
 refute "old key still indexed" [ -e "$STORE/by-key/$(uuid_of "$OLD_KEY")" ] || [ -L "$STORE/by-key/$(uuid_of "$OLD_KEY")" ]
 check "fingerprints shown" grep -q "removed.*$(fp "$OLD_KEY")" <<<"$OUT"
-check "history records both fingerprints" grep -q "rehost|alpha.test|.*$(fp "$OLD_KEY").*$(fp "$NEWK")" "$STORE/history.log"
+check "history records both fingerprints" grep -q "\"action\":\"rehost\",\"target\":\"alpha.test\".*$(fp "$OLD_KEY").*$(fp "$NEWK")" "$STORE/history.jsonl"
 refute "journal left" [ -e "$STORE/rehost.journal" ]
 refute "lock left" [ -e "$STORE/.rehost.lock" ]
 

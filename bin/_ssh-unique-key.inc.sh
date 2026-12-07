@@ -21,7 +21,13 @@ HOST_DIR="${BASE_DIR}/by-host"
 TEMPLATE_DIR="${BASE_DIR}/templates"
 CONF_TOP_DIR="${BASE_DIR}/config-top.d"
 CONF_BOT_DIR="${BASE_DIR}/config-bottom.d"
-LOG_FILE="${BASE_DIR}/history.log"
+LOG_FILE="${BASE_DIR}/history.jsonl"
+LEGACY_LOG_FILE="${BASE_DIR}/history.log"     # schema 1; converted by migrate_store
+SCHEMA_FILE="${BASE_DIR}/SCHEMA"
+# The on-disk layout this version reads and writes (ARCHITECTURE.md §4).
+#   1  no SCHEMA file; history in history.log as "ts|user|action|target|details"
+#   2  SCHEMA holds "2"; history in history.jsonl, one JSON object per line
+SSHK_SCHEMA=2
 
 # Default Verbosity
 VERBOSE=0
@@ -51,28 +57,101 @@ show_version() {
     exit 0
 }
 
+# history_json TS USER ACTION TARGET DETAILS -> one history.jsonl line.
+history_json() {
+    printf '{"ts":"%s","user":"%s","action":"%s","target":"%s","details":"%s"}\n' \
+        "$(json_str "$1")" "$(json_str "$2")" "$(json_str "$3")" "$(json_str "$4")" "$(json_str "$5")"
+}
+
 log_event() {
     local ACTION="$1"
     local TARGET="$2"
     local DETAILS="$3"
     local TS
     TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-    
     if [ ! -f "$LOG_FILE" ]; then
         touch "$LOG_FILE" && chmod 600 "$LOG_FILE"
     fi
-    echo "$TS|$USER|$ACTION|$TARGET|$DETAILS" >> "$LOG_FILE"
+    # One line, one write: appends from concurrent commands do not interleave.
+    history_json "$TS" "${USER:-}" "$ACTION" "$TARGET" "$DETAILS" >> "$LOG_FILE"
     debug "Logged event: $ACTION $TARGET"
 }
 
 ensure_base_dirs() {
     mkdir -p -m 700 "$BASE_DIR" "$UUID_DIR" "$KEY_DIR" "$HOST_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR"
+    require_schema
     if [ ! -f "$LOG_FILE" ]; then
         touch "$LOG_FILE" && chmod 600 "$LOG_FILE"
     fi
 }
 
+# --- Schema ---
+# store_schema -> the store's schema number: the contents of SCHEMA; "1" for
+# a store with content but no SCHEMA (written before schema 2); "0" for no
+# store or an empty one; "?" if SCHEMA is not a plain number.
+store_schema() {
+    local v
+    if [ -f "$SCHEMA_FILE" ]; then
+        v=$(head -c 16 "$SCHEMA_FILE" 2>/dev/null | tr -d ' \n')
+        case "$v" in ''|*[!0-9]*) echo "?" ;; *) echo "$v" ;; esac
+        return 0
+    fi
+    if [ -e "$LEGACY_LOG_FILE" ] || [ -s "$LOG_FILE" ] ||
+        [ -n "$(ls -A "$UUID_DIR" 2>/dev/null)" ] || [ -n "$(ls -A "$TEMPLATE_DIR" 2>/dev/null)" ]; then
+        echo 1
+    else
+        echo 0
+    fi
+}
 
+write_schema() {
+    printf '%s\n' "$SSHK_SCHEMA" > "$SCHEMA_FILE.tmp" && chmod 600 "$SCHEMA_FILE.tmp" &&
+        mv -f "$SCHEMA_FILE.tmp" "$SCHEMA_FILE"
+}
+
+# require_schema — for every command that changes the store: the store must
+# be in the layout this version writes. A new, empty store gets SCHEMA now.
+require_schema() {
+    local v
+    v=$(store_schema)
+    case "$v" in
+        "$SSHK_SCHEMA") return 0 ;;
+        0) [ -d "$BASE_DIR" ] || return 0; write_schema || err "Cannot write $SCHEMA_FILE." ;;
+        1) err "This key store is from an older version (schema 1). Upgrade it by running ./install.sh from the ssh-unique-key checkout; nothing was changed." ;;
+        "?") err "$SCHEMA_FILE is damaged (not a number); inspect it by hand. Nothing was changed." ;;
+        *) err "This key store was written by a newer version (schema $v; this one understands $SSHK_SCHEMA). Update ssh-unique-key; nothing was changed." ;;
+    esac
+}
+
+# migrate_history -> converts a schema-1 history.log into history.jsonl
+# (put before any entries already there: they are older), then removes it.
+# Every line is kept; a line with fewer fields gets empty ones, extra "|"
+# stay in the details.
+migrate_history() {
+    local tmp ts user action target details
+    [ -f "$LEGACY_LOG_FILE" ] || return 0
+    tmp=$(mktemp "$BASE_DIR/.history.XXXXXX") || return 1
+    while IFS='|' read -r ts user action target details || [ -n "$ts" ]; do
+        [ -n "$ts$user$action$target$details" ] || continue
+        history_json "$ts" "$user" "$action" "$target" "$details"
+    done < "$LEGACY_LOG_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
+    if [ -f "$LOG_FILE" ]; then cat "$LOG_FILE" >> "$tmp" || { rm -f "$tmp"; return 1; }; fi
+    chmod 600 "$tmp" && mv -f "$tmp" "$LOG_FILE" && rm -f "$LEGACY_LOG_FILE"
+}
+
+# migrate_store -> brings a store up to SSHK_SCHEMA (install.sh, ssh-restore).
+# Returns 2 for a store from a newer version or with a damaged SCHEMA, which
+# it leaves alone.
+migrate_store() {
+    local v
+    [ -d "$BASE_DIR" ] || return 0
+    v=$(store_schema)
+    case "$v" in
+        "$SSHK_SCHEMA") migrate_history ;;
+        0|1) migrate_history && write_schema ;;
+        *) return 2 ;;
+    esac
+}
 
 # --- Stored host keys ---
 # stored_host_keys FILE -> one "<type> <base64>" line per stored key.

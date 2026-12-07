@@ -58,7 +58,8 @@ check "pin still first: ssh-conf cannot loosen it" grep -qxE 'yes|true' <<<"$(se
 CASE="ssh-history"
 out=$(ssh-history 2>&1 </dev/null); st=$?
 check "no command lists recent operations" [ "$st" -eq 0 ] && grep -q "conf-update" <<<"$out"
-printf '%s\n' "2026-01-01T00:00:00Z|u|gen-key|root@alpha.test|x" "2026-01-01T00:00:01Z|u|gen-key|root@alphaXtest|y" >> "$K/history.log"
+printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","user":"u","action":"gen-key","target":"root@alpha.test","details":"x"}' \
+    '{"ts":"2026-01-01T00:00:01Z","user":"u","action":"gen-key","target":"root@alphaXtest","details":"y"}' >> "$K/history.jsonl"
 out=$(ssh-history keys alpha.test 2>&1 </dev/null)
 check "keys <host> includes user@host entries" grep -q "root@alpha.test" <<<"$out"
 refute "keys <host> treats the name as a pattern" grep -q "alphaXtest" <<<"$out"

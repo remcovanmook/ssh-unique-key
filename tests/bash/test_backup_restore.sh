@@ -19,7 +19,7 @@ refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; f
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 blob() { awk '{print $1" "$2}' "$1"; }
 sha() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
-tree() { (cd "$1" && find . -print | sort; cat history.log 2>/dev/null) | shasum | awk '{print $1}'; }
+tree() { (cd "$1" && find . -print | sort; cat history.jsonl 2>/dev/null) | shasum | awk '{print $1}'; }
 HAVE_GPG=0; gpg --version >/dev/null 2>&1 && HAVE_GPG=1
 printf 'correct horse battery staple\n' > "$SANDBOX/pass"
 printf 'wrong\n' > "$SANDBOX/badpass"

@@ -51,7 +51,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 
 ### Known weaknesses (tracked for fix; details in `REFACTOR.md`)
 
-- **W1: UUID stability under partial scans.** Host UUID is `sha256(best-key)` selected from a sort of the full `ssh-keyscan` output. If a scan returns a subset of the host's keys, the "best" key may differ and the UUID changes — appearing as a new identity. The diff check in `ssh-new` catches this and aborts loudly, but the design is brittle.
+- **W1: UUID stability under partial scans.** *(Resolved by lookup, not by derivation.)* The host UUID is `sha256` of the best key (ed25519, else ECDSA, else RSA, compared by exact type), so a scan that misses that key derives a different UUID. That no longer matters: `ssh-new` finds an existing host by its registered name *or by any scanned key in the host-key index* (§7 step 4) before it looks at the derived UUID, and then requires the full stored key set to equal the scan, so a partial scan is refused as a key change and never becomes a second identity. Deriving the UUID from all keys (the option considered in REFACTOR.md) was not taken: every key a server gains (a new algorithm) would move the host's directory, for no gain in safety. Regression test: `tests/bash/test_new_routes.sh`, case W1 (a real server that answers first with three keys, then with only RSA).
 - **W2: `--comment` text inside a config line.** *(Resolved.)* The `ssh-new --comment` text was interpolated into a `Match host %h exec "echo -e '…'"` line, filtered only by stripping single quotes and backslashes. In practice no command could be injected — `Match host %h` never matches, because ssh does not expand `%h` in a host pattern, so the `exec` never ran — but for the same reason the notice was never shown, and a double quote in the text broke the line, after which ssh refused every connection to the host. The text now lives in `<host dir>/notice.txt` (one line, ≤ 300 characters, no control characters, mode 0600) and the config carries a constant `Match !final exec "cat '<host dir>/notice.txt' >&2"` that names the file and nothing else (`!final`: shown once; on a final pass `%h` in the block's `Include` is already the `HostName`, so the file may not be read again). `install.sh` converts old lines; `ssh-doctor` flags any left. `ssh-new --no-comment` removes a notice.
 - **W3: Triple command-construction.** The same operations are assembled three times: bash CLI argv, Python `subprocess.run` argv, shell-script strings in `launch_terminal_script`. Three opportunities for inconsistent escaping.
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
@@ -103,7 +103,7 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 
 ```text
 ~/.ssh/unique_keys/
-├── SCHEMA                              0644  single integer; current = 2
+├── SCHEMA                              0600  single integer; current = 2
 ├── host-uuid/                          0700  parent of all host identities
 │   └── <sha256>/                       0700  one host identity; <sha256> = §5
 │       ├── known_host_keys             0644  sorted ssh-keyscan output (full key set)
@@ -143,15 +143,15 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 
 ### File-format invariants
 
-- `SCHEMA`: a single line containing the integer schema version. Bumped when on-disk layout changes. Absent file ⇒ legacy v1 (pre-refactor) install.
+- `SCHEMA`: a single line containing the integer schema version. Bumped when on-disk layout changes. Absent file on a store with content ⇒ schema 1 (pre-refactor). Every command that changes the store calls `require_schema` and refuses any other layout — schema 1 ("run ./install.sh"), a newer one ("update ssh-unique-key"), or a damaged file — before touching anything; an empty store gets `SCHEMA` on first use. `install.sh` and `ssh-restore` upgrade schema 1 (`migrate_store`); `install.sh` refuses, before copying anything, to install over a store from a newer version, and `ssh-restore` refuses a backup from one. `ssh-doctor` reports the layout.
 - `known_host_keys`: one key per line, format `<hostname> <key-type> <base64-key>`, sorted lexicographically. Comments (`#…`) excluded. The hostname column is informational for identity purposes — equality checks against new scans strip it (`awk '{$1=""; print}'`) — but it is refreshed to the most recent provisioning target on every successful re-verification, because the file doubles as the pinned `UserKnownHostsFile` for provisioning-time connections (see §7).
-- `history.jsonl`: one JSON object per line, schema `{"ts": <ISO8601-UTC>, "user": <local-user>, "action": <verb>, "target": <target>, "details": <object|string>}`. Tolerates extra fields. (Replaces the pipe-separated `history.log` from schema v1; see W6 below for the migration story.)
+- `history.jsonl`: one JSON object per line, `{"ts": <ISO8601-UTC>, "user": <local-user>, "action": <verb>, "target": <target>, "details": <string>}`, every field a JSON string, written in one append per entry (`log_event`; the connect helper writes the same shape). Readers skip a line that is not such an object and ignore extra fields. Replaces the pipe-separated `history.log` of schema 1: the upgrade converts every line, in order, a `|` in the details kept as text.
 - `.type`: the single literal string `opk` or the file is absent. No other values defined.
 
 ### Schema-level weaknesses (numbered for tracking)
 
-- **W6: legacy `history.log` had no `|` escaping.** Resolved by moving to JSONL at schema v2.
-- **W7: no schema version marker** in v1. Resolved by adding `SCHEMA` at v2; `ssh-doctor` validates.
+- **W6: legacy `history.log` had no `|` escaping.** *(Resolved, schema 2.)* A `|` in the details shifted the columns `ssh-history` showed. Now JSON lines; `ssh-history` shows them in tab-separated columns.
+- **W7: no schema version marker** in v1. *(Resolved, schema 2.)* `SCHEMA`, checked by every command that changes the store and reported by `ssh-doctor`; a store from a newer version is refused, not misread.
 - **W8: `<base64>` in `by-key/` may contain `/`.** *(Resolved.)* It was worse than surprising: a key whose base64 ends in `/`, or contains `//`, has no usable path, and RSA keys exceeded the 255-character limit for one component and were skipped. Entries are now named `sha256("<type> <base64>")`: 64 hex characters for every key. `install.sh` rebuilds the index.
 
 ---
