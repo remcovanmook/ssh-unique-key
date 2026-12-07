@@ -87,15 +87,20 @@ def api_history(_req):
     if os.path.exists(LOG_FILE):
         with open(LOG_FILE, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
+        fields = ("ts", "user", "action", "target", "details")
         for line in reversed(lines):
             line = line.strip()
             if not line:
                 continue
-            parts = line.split("|")
-            fields = ("ts", "user", "action", "target", "details")
-            entries.append(
-                {k: (parts[i] if i < len(parts) else "") for i, k in enumerate(fields)}
-            )
+            # history.jsonl: one JSON object per line (schema 2). A line
+            # that does not parse is skipped, never guessed at.
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            entries.append({k: str(obj.get(k, "")) for k in fields})
             if len(entries) >= 100:
                 break
     return _json(entries)

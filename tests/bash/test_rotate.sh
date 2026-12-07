@@ -40,6 +40,7 @@ new_case() {
     export FAKE_REMOTE="$SANDBOX/$N/remote"
     STORE="$HOME/.ssh/unique_keys"
     mkdir -p "$STORE/host-uuid" "$STORE/by-host" "$FAKE_REMOTE/home/.ssh"
+    echo 2 > "$STORE/SCHEMA"                     # the current layout (as install.sh leaves it)
     : > "$FAKE_REMOTE/log"
     echo "ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512,rsa-sha2-256" > "$FAKE_REMOTE/sigalgs"
 }
@@ -90,7 +91,7 @@ refute "identity.next left behind" [ -e "$ID.next" ]
 refute "lock left behind" [ -e "$(dirname "$ID")/.rotate.lock" ]
 check "key comment preserved" grep -q "root@test" "$ID.pub"
 check "private key is 0600" [ "$(ls -l "$ID" | cut -c1-10)" = "-rw-------" ]
-check "history entry written" grep -q "rotate-key|root@alpha.test|rsa-2048 -> ed25519" "$STORE/history.log"
+check "history entry written" grep -qF '"action":"rotate-key","target":"root@alpha.test","details":"rsa-2048 -> ed25519' "$STORE/history.jsonl"
 # (-G lines are the local option-support check, not connections.)
 refute "an unpinned connection was made" grep -v -e "StrictHostKeyChecking=yes" -e " -G " "$FAKE_REMOTE/log"
 

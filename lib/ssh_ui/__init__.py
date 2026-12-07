@@ -13,7 +13,7 @@ UUID_DIR = os.path.join(BASE_DIR, "host-uuid")
 HOST_DIR = os.path.join(BASE_DIR, "by-host")
 KEY_DIR = os.path.join(BASE_DIR, "by-key")
 TEMPLATE_DIR = os.path.join(BASE_DIR, "templates")
-LOG_FILE = os.path.join(BASE_DIR, "history.log")
+LOG_FILE = os.path.join(BASE_DIR, "history.jsonl")
 TMP_DIR = os.path.join(BASE_DIR, "tmp")
 
 LIB_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))

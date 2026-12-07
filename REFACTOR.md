@@ -192,6 +192,34 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Phase 3 — Formal schema + migrations (~1 week)
 
+> **Status: COMPLETE (2026-12-07, branch `feat/phase3-schema`).** Every task
+> done; three on purpose differently from the text below:
+>
+> - **Upgrading is `./install.sh`, not `ssh-doctor --migrate`.** `ssh-doctor`
+>   stays read-only and says "schema 1 … re-run ./install.sh"; the installer
+>   already rebuilds pins and the index, and now runs `migrate_store` first
+>   (also run by `ssh-restore` for an old backup). It refuses, before copying
+>   anything, to install over a store from a newer version.
+> - **Fixtures are generated, not committed.** A fixture store holds private
+>   keys and absolute links. `tests/fixtures/build.sh <state>` builds five
+>   states (clean, provisioned, rotated, template, deleted) with the real
+>   commands and the network test doubles; `scripts/check fixtures` (now a
+>   default stage) requires `ssh-doctor` to pass each.
+> - **W1 is resolved by lookup, not option (b).** `ssh-new` finds a host by
+>   name or by any scanned key in the host-key index before the derived UUID,
+>   then requires the full key set to match, so a partial scan is refused and
+>   never makes a new host. Deriving the UUID from all keys would move a
+>   host's directory whenever it gains a key (as servers now do, adding
+>   post-quantum keys). Regression test against a real server in
+>   `test_new_routes.sh`. See ARCHITECTURE.md §4 W1.
+>
+> Also: every command that changes the store refuses any layout but the
+> current one (`require_schema`); `ssh-new`/`ssh-template` now set up the
+> store only after their arguments parse, so `--help` works on any store;
+> `ssh-doctor` additionally checks that no link leads out of the store, that
+> every `known_host_keys` line is a key, and the modes of `history.jsonl`,
+> `SCHEMA` and public keys. Tests: `tests/bash/test_schema.sh`.
+
 **Goal:** the on-disk layout is a versioned, validated artifact. `ssh-doctor` walks the tree and reports anomalies.
 
 ### Tasks (Phase 3)
@@ -274,9 +302,9 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ---
 
-## Host-key change: `ssh-rotate` (2026-12-07)
+## Host-key change: `ssh-host-rotate` (2026-12-07)
 
-> **Status: COMPLETE (merged, PR #6).** With every
+> **Status: COMPLETE (merged, PR #6; renamed and `--accept-added`, PR #20).** With every
 > provisioned host strictly pinned, a reinstalled server was refused with no
 > way forward but editing the store by hand. `ssh-rotate <host>` scans the
 > host where ssh would reach it, shows removed/added/unchanged keys with
@@ -290,6 +318,30 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > Tests: `tests/bash/test_ssh_rotate.sh` (keyscan test double) and a
 > re-keyed real sshd in `tests/bash/test_conn_lookup.sh`. Closes the
 > `ssh-rotate` half of W9.
+>
+> Renamed `ssh-host-rotate` (PR #20), the counterpart of `ssh-user-rotate`;
+> `install.sh` removes commands that no longer exist and their `~/bin` links.
+> `--accept-added` takes keys a server only gained without a prompt: it logs
+> in on a connection pinned to the stored keys with `UpdateHostKeys=yes`, so
+> each new key is learned only after the server proves it holds it, and it
+> refuses if any stored key is gone. Real-sshd test:
+> `tests/bash/test_host_rotate_sshd.sh`.
+
+---
+
+## Template rotation and the post-quantum ladder (2026-12-07)
+
+> **Status: COMPLETE (merged, PRs #17, #18, #19, #21, #22).**
+> `ssh-template-rotate` (#18) replaces a template's keys on every server whose
+> logins use it, all or nothing, journalled (`.next/PHASE`), closing the
+> other half of W9. The rotation ladder gained the post-quantum hybrid
+> `ssh-mldsa44-ed25519` as its top rung (#17); the host UUID compares key
+> types exactly, so a hybrid host key never becomes the "best" key (#19).
+> The ladder is shown everywhere a key is (#21): `ssh-list` marks
+> post-quantum keys and has `--upgradable` and a JSON `rank`; `ssh-doctor`
+> notes logins below the top; the web UI colours keys by strength; and
+> `ssh-new` moves a new login to the hybrid through `ssh-user-rotate` when
+> the server offers it. Columns fit the longer type name (#22).
 
 ---
 

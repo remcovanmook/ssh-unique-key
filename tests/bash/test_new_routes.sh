@@ -64,10 +64,21 @@ EOF
     eval "PORT_$n=$port"
 }
 start_sshd J || { echo "  [SKIP] cannot start sshd as $ME"; exit 0; }
-start_sshd T; start_sshd D; start_sshd M
+start_sshd T; start_sshd D; start_sshd M; start_sshd P
+# P presents all three key types (W1: a later scan may see only some).
+ssh-keygen -q -t ecdsa -N "" -f "$S/hk_P_ec"; ssh-keygen -q -t rsa -b 3072 -N "" -f "$S/hk_P_rsa"
+restart_P() { # HOSTKEY... — P again, with exactly these host keys
+    local hk
+    kill "$(cat "$S/P.pid")" 2>/dev/null; sleep 0.5; rm -f "$S/P.pid"
+    grep -v '^HostKey ' "$S/sshd_P.conf" > "$S/sshd_P.tmp"
+    for hk in "$@"; do echo "HostKey $hk" >> "$S/sshd_P.tmp"; done
+    mv "$S/sshd_P.tmp" "$S/sshd_P.conf"
+    "$SSHD" -f "$S/sshd_P.conf" -E "$S/sshd_P.log" 2>/dev/null; sleep 0.5
+}
+restart_P "$S/hk_P" "$S/hk_P_ec" "$S/hk_P_rsa"
 
 # The guard: every server must put remote sessions in its sandbox home.
-for n in J T D M; do
+for n in J T D M P; do
     eval "p=\$PORT_$n"
     h=$(ssh -F /dev/null -p "$p" -i "$HOME/.ssh/id_ed25519" -o IdentitiesOnly=yes -o IdentityAgent=none \
         -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o BatchMode=yes -o LogLevel=ERROR \
@@ -93,6 +104,9 @@ Host direct.test
 Host manual.test
     HostName 127.0.0.1
     Port $PORT_M
+Host partial.test partial2.test
+    HostName 127.0.0.1
+    Port $PORT_P
 Host *.test
     UserKnownHostsFile $HOME/.ssh/known_hosts
 EOF
@@ -188,6 +202,30 @@ check "and the notice is unchanged" grep -qF 'Prod box' "$DD/notice.txt"
 out=$(ssh-new --no-connect --no-comment "$ME@direct.test" 2>&1 </dev/null); st=$?
 check "--no-comment: exit 0" [ "$st" -eq 0 ]
 refute "--no-comment removed the notice" [ -e "$DD/notice.txt" ]
+
+CASE="W1: a scan that sees only some of a host's keys never makes a new host"
+out=$(ssh-new --no-connect "$ME@partial.test" 2>&1 </dev/null); st=$?
+check "provisioned with all three keys" [ "$st" -eq 0 ] && [ "$(grep -c . "$K/by-host/partial.test/known_host_keys")" -eq 3 ]
+PD=$(cd "$K/by-host/partial.test" && pwd -P)
+check "its UUID is that of the ed25519 key" [ "$(basename "$PD")" = "$(printf '%s' "$(awk '{print $1" "$2}' "$S/hk_P.pub")" | shasum -a 256 | awk '{print $1}')" ]
+restart_P "$S/hk_P_rsa"                          # now only the RSA key answers
+hosts_before=$(ls "$K/host-uuid" | sort); kh_before=$(cat "$PD/known_host_keys")
+for name in partial.test partial2.test; do
+    out=$(ssh-new --no-connect "$ME@$name" 2>&1 </dev/null); st=$?
+    check "$name: refused" [ "$st" -ne 0 ]
+    check "$name: says the keys changed" grep -q "Host keys have changed" <<<"$out"
+done
+check "no new host directory" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
+check "stored keys untouched" [ "$(cat "$PD/known_host_keys")" = "$kh_before" ]
+# The connect helper may register the second name when the server shows a
+# stored key (it then pins that name to the host's FULL key set): it must
+# never point anywhere but the existing host.
+if [ -e "$K/by-host/partial2.test" ]; then
+    check "the second name can only lead to the existing host" [ "$(cd "$K/by-host/partial2.test" && pwd -P)" = "$PD" ]
+fi
+restart_P "$S/hk_P" "$S/hk_P_ec" "$S/hk_P_rsa"   # all keys again: verified as before
+out=$(ssh-new --no-connect "$ME@partial2.test" 2>&1 </dev/null); st=$?
+check "the full key set is the same host, under a new name" [ "$st" -eq 0 ] && [ "$(cd "$K/by-host/partial2.test" && pwd -P)" = "$PD" ]
 
 CASE="no scan files left behind"
 refute "scan or pin temp files" ls "$K"/tmp/scan.* "$K"/tmp/pin.*

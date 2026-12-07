@@ -100,7 +100,7 @@ check "the old key is kept" grep -qF "$(blob "$S/hk_ed.pub")" "$DIR/known_host_k
 check "same directory (best key unchanged)" [ "$(readlink "$K/by-host/a.test")" = "$DIR" ]
 check "new key indexed" [ -L "$K/by-key/$(sha "$(blob "$S/hk_ec.pub")")" ]
 check "the new key is pinned" grep -qF "$(blob "$S/hk_ec.pub")" "$DIR/known_hosts.pin"
-check "history records it" grep -q "rehost-added|a.test" "$K/history.log"
+check "history records it" grep -qF '"action":"rehost-added","target":"a.test"' "$K/history.jsonl"
 check "still logs in" logs_in
 
 CASE="nothing new: nothing to do"

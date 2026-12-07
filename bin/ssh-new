@@ -10,7 +10,6 @@ done
 SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
-ensure_base_dirs
 
 usage() {
     echo "Usage: ssh-new [options] <user@host>"
@@ -70,6 +69,9 @@ case "$USER_HOST_ARG" in
 esac
 if [ -n "$TEMPLATE_NAME" ]; then validate_template_name "$TEMPLATE_NAME" >/dev/null || exit 1; fi
 if [ -n "$KEY_COMMENT" ]; then validate_key_comment "$KEY_COMMENT" >/dev/null || exit 1; fi
+# The store is created (or checked against this version's layout) only once
+# the arguments are known to be good: --help works on any store.
+ensure_base_dirs
 
 # Set default key comment if not provided
 if [ -z "$KEY_COMMENT" ]; then

@@ -127,7 +127,8 @@ All data lives under `~/.ssh/unique_keys`:
   templates/<name>/           # Key templates
   config-top.d/               # User config overrides (loaded first)
   config-bottom.d/            # Global defaults (loaded last)
-  history.log                 # Operations log
+  history.jsonl               # Operations log (one JSON object per line)
+  SCHEMA                      # Layout version (2); ./install.sh upgrades older stores
 ```
 
 Your `~/.ssh/config` gets these includes:

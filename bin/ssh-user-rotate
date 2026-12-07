@@ -83,6 +83,7 @@ while [ "$#" -gt 0 ]; do
         *) POSITIONAL+=("$1"); shift ;;
     esac
 done
+require_schema           # the store must be in the layout this version writes
 if [ -n "$OLDER_THAN" ] && ! is_valid_days "$OLDER_THAN"; then
     err "--older-than takes a whole number of days."
 fi

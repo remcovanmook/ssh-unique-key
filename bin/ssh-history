@@ -38,41 +38,56 @@ set -- ${POSITIONAL_ARGS[@]+"${POSITIONAL_ARGS[@]}"}
 COMMAND="${1:-list}"
 [ "$#" -gt 0 ] && shift
 
+if [ -f "$LEGACY_LOG_FILE" ]; then
+    err "The history is still in the old format ($LEGACY_LOG_FILE). Run ./install.sh from the ssh-unique-key checkout to upgrade the store."
+fi
 if [ ! -s "$LOG_FILE" ]; then
     echo "No operations recorded yet."
     exit 0
 fi
 
-# show FILTER [ARG] — print matching entries as a table. Filters compare
-# fields exactly (awk), never as patterns built from user input.
-show() {
-    {
-        echo "TIMESTAMP|USER|ACTION|TARGET|DETAILS"
-        awk -F'|' -v f="$1" -v a="${2:-}" '
-            f == "all" { print; next }
-            f == "host" { t = $4; if (t == a || substr(t, length(t) - length(a)) == "@" a) print; next }
-            f == "template" { if (index($3, "template-") == 1 && (a == "" || $4 == a)) print }
-        ' "$LOG_FILE"
-    } | column -t -s '|'
+# rows FILTER [ARG] -> matching entries of history.jsonl as tab-separated
+# TIMESTAMP USER ACTION TARGET DETAILS. Decodes exactly what log_event
+# writes (string fields, \" \\ \n \t \r escapes); a line that is not such
+# an object is skipped. Filters compare fields exactly, never as patterns
+# built from user input.
+rows() {
+    awk -v f="$1" -v a="${2:-}" '
+        function field(k,   re, v) {
+            re = "\"" k "\":\"([^\"\\\\]|\\\\.)*\""
+            if (!match($0, re)) return ""
+            v = substr($0, RSTART + length(k) + 4, RLENGTH - length(k) - 5)
+            gsub(/\\\\/, "\001", v); gsub(/\\"/, "\"", v); gsub(/\\[ntr]/, " ", v); gsub(/\001/, "\\", v)
+            gsub(/\t/, " ", v)
+            return v
+        }
+        /^\{/ {
+            ts = field("ts"); u = field("user"); act = field("action"); t = field("target"); d = field("details")
+            if (f == "host" && !(t == a || substr(t, length(t) - length(a)) == "@" a)) next
+            if (f == "template" && !(index(act, "template-") == 1 && (a == "" || t == a))) next
+            print ts "\t" u "\t" act "\t" t "\t" d
+        }
+    ' "$LOG_FILE"
 }
+table() { { printf 'TIMESTAMP\tUSER\tACTION\tTARGET\tDETAILS\n'; cat; } | column -t -s "$(printf '\t')"; }
 
 case "$COMMAND" in
     list)
         COUNT="20"
         if [ "${1:-}" == "-n" ]; then COUNT="${2:-}"; fi
         case "$COUNT" in ''|*[!0-9]*) err "-n takes a number." ;; esac
-        { echo "TIMESTAMP|USER|ACTION|TARGET|DETAILS"; tail -n "$COUNT" "$LOG_FILE"; } | column -t -s '|'
+        rows all | tail -n "$COUNT" | table
         ;;
     keys)
         [ -n "${1:-}" ] || usage 1
         validate_hostname "$1" >/dev/null || exit 1
         echo "History for host: $1"
-        show host "$1"
+        rows host "$1" | table
         ;;
     templates)
         if [ -n "${1:-}" ]; then validate_template_name "$1" >/dev/null || exit 1; fi
         if [ -z "${1:-}" ]; then echo "Template operations:"; else echo "History for template: $1"; fi
-        show template "${1:-}"
+        rows template "${1:-}" | table
         ;;
     *) usage 1 ;;
 esac

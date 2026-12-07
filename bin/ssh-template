@@ -10,7 +10,6 @@ done
 SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
-ensure_base_dirs
 
 usage() {
     echo "Usage: ssh-template <command> [name]"
@@ -42,6 +41,9 @@ done
 set -- "${POSITIONAL_ARGS[@]}"
 
 if [ "$#" -lt 1 ]; then usage; fi
+# The store is created (or checked against this version's layout) only once
+# the arguments are known to be good: --help works on any store.
+ensure_base_dirs
 COMMAND="$1"
 TEMPLATE_NAME="${2:-}"
 # Every command but `list` names a template; it is a path component below.

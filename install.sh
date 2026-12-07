@@ -142,6 +142,13 @@ refresh_host_state() {
     (
         # shellcheck source=bin/_ssh-unique-key.inc.sh
         source "$INSTALL_LIB/_ssh-unique-key.inc.sh"
+        # The on-disk layout: schema 1 stores (no SCHEMA, history.log) are
+        # brought up to the current schema first.
+        before=$(store_schema)
+        migrate_store || err "Could not upgrade the key store to schema $SSHK_SCHEMA; nothing else was changed."
+        case "$before" in
+            1) msg "Upgraded the key store to schema $SSHK_SCHEMA (history.log -> history.jsonl)." ;;
+        esac
         rm -rf "$KEY_DIR" "$BASE_DIR/conn"
         mkdir -p -m 700 "$KEY_DIR"
         count=0
@@ -223,7 +230,7 @@ remove_config_block() {
 setup_config() {
     msg "Ensuring directory structure..."
     mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d}
-    refresh_host_state
+    refresh_host_state || exit 1
 
     msg "Setting up SSH config..."
     mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"
@@ -273,8 +280,21 @@ check_deps() {
     fi
 }
 
+# A store written by a newer version must not be handed to older commands:
+# refuse before anything is copied. (Checked with this checkout's include.)
+check_store_schema() {
+    local v
+    v=$(HOME="$HOME" bash -c 'source "$1/_ssh-unique-key.inc.sh" && store_schema' _ "$SOURCE_DIR") || return 0
+    case "$v" in
+        0|1|"$(bash -c 'source "$1/_ssh-unique-key.inc.sh" && echo "$SSHK_SCHEMA"' _ "$SOURCE_DIR")") ;;
+        "?") err "$KEYS_DIR/SCHEMA is damaged (not a number); inspect it by hand. Nothing was installed." ;;
+        *) err "Your key store was written by a newer version of ssh-unique-key (schema $v). Install that version instead; nothing was installed." ;;
+    esac
+}
+
 do_install() {
     check_deps
+    check_store_schema
     verify_config_block
     
     msg "Installing scripts to stable location $INSTALL_LIB..."

@@ -101,7 +101,7 @@ check "the other login's key kept on the server" grep -qF "$SECOND_BLOB" "$AK"
 check "an unrelated key kept on the server" grep -qF "someone-else" "$AK"
 refute "deleted locally" [ -e "$D/$ME" ]
 check "host kept" [ -d "$D" ] && [ -L "$K/by-host/alpha.test" ]
-check "history records the server removal" grep -q "delete-user|$ME@alpha.test|.*removed from the server" "$K/history.log"
+check "history records the server removal" grep -q "\"action\":\"delete-user\",\"target\":\"$ME@alpha.test\".*removed from the server" "$K/history.jsonl"
 
 CASE="last login, server unreachable: reported, deleted locally, host forgotten"
 kill "$(cat "$S/A.pid")"; sleep 0.5
@@ -113,7 +113,7 @@ check "the key is still on the (unreachable) server, as reported" grep -qF "$SEC
 refute "host directory left" [ -e "$D" ]
 refute "names left" [ -e "$K/by-host/alpha.test" ] || [ -L "$K/by-host/alias.test" ]
 check "index entry removed" [ -z "$(ls "$K/by-key")" ]
-check "history records it was not removed remotely" grep -q "NOT removed from the server" "$K/history.log"
+check "history records it was not removed remotely" grep -q "NOT removed from the server" "$K/history.jsonl"
 
 export HOME="$REAL_HOME" PATH="$REAL_PATH"
 exit "$rc"

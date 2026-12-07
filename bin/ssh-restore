@@ -161,6 +161,13 @@ while IFS= read -r l; do
     esac
 done <<< "$(find "$X/unique_keys" -type l -print)"
 
+# A backup from a newer version has a layout these commands do not know.
+if [ -f "$X/unique_keys/SCHEMA" ]; then
+    bv=$(head -c 16 "$X/unique_keys/SCHEMA" | tr -d ' \n')
+    case "$bv" in ''|*[!0-9]*) reject "its SCHEMA file is damaged" ;; esac
+    [ "$bv" -le "$SSHK_SCHEMA" ] || reject "it was made by a newer version of ssh-unique-key (schema $bv; this one understands $SSHK_SCHEMA)"
+fi
+
 # Regenerated or installed, never restored.
 rm -rf "$X/unique_keys/bin" "$X/unique_keys/lib" "$X/unique_keys/tmp" "$X/unique_keys/conn" \
        "$X/unique_keys/by-key" "$X/unique_keys/.rehost.lock" "$X/unique_keys/rehost.journal"
@@ -183,8 +190,10 @@ fi
 # --- Regenerate ----------------------------------------------------------------------
 chmod 700 "$BASE_DIR"
 find "$BASE_DIR" -type d -exec chmod 700 {} +
-find "$BASE_DIR" -type f \( -name identity -o -name 'id_*' -o -name config -o -name '*.conf' -o -name history.log -o -name '.type' -o -name '.issuer' \) ! -name '*.pub' -exec chmod 600 {} +
+find "$BASE_DIR" -type f \( -name identity -o -name 'id_*' -o -name config -o -name '*.conf' -o -name history.log -o -name history.jsonl -o -name SCHEMA -o -name '.type' -o -name '.issuer' \) ! -name '*.pub' -exec chmod 600 {} +
 find "$BASE_DIR" -type f \( -name '*.pub' -o -name known_host_keys \) -exec chmod 644 {} +
+# A backup from an older version (schema 1) is brought up to date.
+migrate_store || warn "Could not upgrade the restored store's layout; run ./install.sh."
 mkdir -p -m 700 "$KEY_DIR"
 N_PINNED=0
 for d in "$UUID_DIR"/*/; do

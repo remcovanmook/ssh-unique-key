@@ -53,7 +53,7 @@ check "with its public half" [ "$K/conn/$C1/1.pub" -ef "$DIR_a/root/identity.pub
 refute "a second slot" [ -e "$K/conn/$C1/2" ]
 refute "agent made reachable" [ -e "$K/conn/$C1.a" ]
 check "name registered for next time" points_to "$K/by-host/beta.test" "$DIR_a"
-check "registration recorded in history" grep -q "link-name|beta.test|" "$K/history.log"
+check "registration recorded in history" grep -qF '"action":"link-name","target":"beta.test"' "$K/history.jsonl"
 known HOSTNAME "$KEY_a" ssh-ed25519 gamma.test gamma.test "$C1" nosuchuser
 check "a user without a key on the host gets no slot" [ -z "$(ls "$K/conn/$C1" 2>/dev/null)" ]
 known HOSTNAME "$KEY_a" ssh-ed25519 delta.test delta.test "$C1" "../x"
