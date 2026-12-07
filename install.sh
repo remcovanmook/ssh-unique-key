@@ -335,6 +335,43 @@ do_install() {
     setup_config
     warn_shared_identities
     msg "Installation complete."
+    after_install
+}
+
+# What the user should know or do next. Never edits their shell files.
+after_install() {
+    local rc_file shell_name
+    case ":$PATH:" in
+        *":$TARGET_DIR:"*|*":$TARGET_DIR/:"*) ;;
+        *)
+            shell_name=$(basename "${SHELL:-sh}")
+            case "$shell_name" in
+                zsh)  rc_file="~/.zshrc" ;;
+                bash) if [ "$(uname -s)" = "Darwin" ]; then rc_file="~/.bash_profile"; else rc_file="~/.bashrc"; fi ;;
+                fish) rc_file="" ;;
+                *)    rc_file="~/.profile" ;;
+            esac
+            echo ""
+            warn "$TARGET_DIR is not on your PATH, so the commands will not be found yet."
+            if [ "$shell_name" = "fish" ]; then
+                warn "Add it with:  fish_add_path $TARGET_DIR"
+            else
+                warn "Add this line to $rc_file, then open a new terminal:"
+                echo "      export PATH=\"$TARGET_DIR:\$PATH\""
+            fi
+            ;;
+    esac
+
+    echo ""
+    if [ -x "$INSTALL_LIB/ssh-doctor" ]; then
+        msg "Health check (ssh-doctor):"
+        "$INSTALL_LIB/ssh-doctor" --quiet </dev/null | sed 's/^/  /'
+    fi
+    echo ""
+    msg "Next steps:"
+    echo "      ssh-new user@host     add a host: unique key, pinned host keys"
+    echo "      ssh-list              see your hosts and keys"
+    echo "      ssh-doctor            check the installation at any time"
 }
 
 if [ "$MODE" == "uninstall" ]; then

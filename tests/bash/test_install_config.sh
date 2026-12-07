@@ -192,6 +192,19 @@ setting other.test port >/dev/null
 check "helper runs for a name that is not pinned" [ -d "$STORE/conn" ]
 check "host-key command set for a name that is not pinned" grep -q ssh-unique-key-conn <<<"$(setting other.test knownhostscommand)"
 
+new_case "the installer says what to do next, and how to fix PATH"
+printf 'Host keepme\n' > "$CFG"
+PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v ssh)")" SHELL=/bin/zsh "$REPO_ROOT/install.sh" >"$SANDBOX/$N/out" 2>&1; STATUS=$?
+check "installer exit 0" [ "$STATUS" -eq 0 ]
+check "says ~/bin is not on PATH" grep -q "is not on your PATH" "$SANDBOX/$N/out"
+check "gives the exact line for the shell" grep -qF "export PATH=\"$HOME/bin:\$PATH\"" "$SANDBOX/$N/out"
+check "names the right file for zsh" grep -q "~/.zshrc" "$SANDBOX/$N/out"
+check "runs the health check" grep -q "Health check (ssh-doctor)" "$SANDBOX/$N/out"
+check "lists next steps" grep -q "ssh-new user@host" "$SANDBOX/$N/out"
+refute "touched the shell's startup file" [ -e "$HOME/.zshrc" ]
+PATH="$HOME/bin:$PATH" "$REPO_ROOT/install.sh" >"$SANDBOX/$N/out" 2>&1
+refute "PATH hint when ~/bin is on PATH" grep -q "is not on your PATH" "$SANDBOX/$N/out"
+
 new_case "every command works when started through its link in ~/bin"
 install
 for cmd in "$HOME"/bin/ssh-*; do
