@@ -22,7 +22,14 @@
 # Written for /bin/bash 3.2 (macOS). No `set -e`: every step is checked.
 set -u
 umask 077
-SCRIPT_DIR=$(dirname "$0")
+# Commands are started through links in ~/bin: follow them to the real
+# location, where the include files live (they are not linked into ~/bin).
+SCRIPT_PATH="$0"
+while [ -L "$SCRIPT_PATH" ]; do
+    _link=$(readlink "$SCRIPT_PATH")
+    case "$_link" in /*) SCRIPT_PATH="$_link" ;; *) SCRIPT_PATH="$(dirname "$SCRIPT_PATH")/$_link" ;; esac
+done
+SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 # shellcheck source=./_validators.inc.sh
@@ -171,18 +178,7 @@ for l in "$HOST_DIR"/*; do
 done
 
 # --- Scan where ssh would connect -------------------------------------------
-# ssh reads ~/.ssh/config from the account's home directory, not from $HOME.
-# The store (and the config block install.sh wrote) follow $HOME, so when the
-# two differ, ask ssh about the config that belongs to this store.
-SSH_CFG=()
-ACCT=$(id -un)
-if is_valid_user "$ACCT"; then
-    eval "ACCT_HOME=~$ACCT"      # safe: the name passed is_valid_user
-    if [ -f "$HOME/.ssh/config" ] &&
-        [ "$(cd "$HOME" 2>/dev/null && pwd -P)" != "$(cd "$ACCT_HOME" 2>/dev/null && pwd -P)" ]; then
-        SSH_CFG=(-F "$HOME/.ssh/config")
-    fi
-fi
+ssh_config_args          # sets SSH_CFG; see _ssh-unique-key.inc.sh
 G=$(ssh ${SSH_CFG[@]+"${SSH_CFG[@]}"} -G -- "$NAME" 2>/dev/null </dev/null) ||
     err "ssh cannot parse its configuration for $NAME."
 HN=$(printf '%s\n' "$G" | awk '$1 == "hostname" {print $2; exit}')

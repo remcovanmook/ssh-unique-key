@@ -87,6 +87,8 @@ Enables deprecated algorithms (DSA, RSA-SHA1, CBC ciphers) only for that specifi
 | `ssh-backup` | Create an encrypted archive of the key store. |
 | `ssh-restore` | Restore keys from a backup archive. |
 | `ssh-history` | View the operations log. |
+| `ssh-list` | List your hosts, their names, and your key on each: type, age, and anything that needs attention (weak key, not pinned, unfinished rotation). `ssh-list <host>` shows one host in detail; `--weak` and `--json` are available. |
+| `ssh-doctor` | Check that the installation is healthy — your ssh client, the `~/.ssh/config` block, and the key store — and say how to fix anything it finds. Changes nothing. |
 | `ssh-ui` | Launch the web-based management interface. |
 
 ## Web UI

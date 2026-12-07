@@ -1,0 +1,180 @@
+#!/bin/bash
+# ssh-list and ssh-doctor against sandbox installations. No network: ssh is
+# only asked to parse configs (-G). Both commands must never change the store.
+set -u
+REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+REAL_HOME="$HOME"; REAL_PATH="$PATH"
+SANDBOX=$(mktemp -d /tmp/sshuk-ld.XXXXXX)
+trap 'rm -rf "$SANDBOX"' EXIT
+unset SSH_AUTH_SOCK
+
+rc=0
+CASE=""
+fail() { echo "  FAIL [$CASE] $*" >&2; rc=1; }
+check() { local what="$1"; shift; "$@" >/dev/null 2>&1 || fail "$what"; }
+refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; fi; }
+
+blob() { awk '{print $1" "$2}' "$1"; }
+sha() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
+snapshot() { (cd "$STORE" && find . -path ./conn -prune -o -print | sort | while read -r f; do printf '%s %s\n' "$(ls -ld "$f" | awk '{print $1}')" "$f"; done; cat history.log 2>/dev/null) | shasum | awk '{print $1}'; }
+
+N=0
+new_case() {
+    CASE="$1"; N=$((N + 1))
+    export HOME="$SANDBOX/$N"
+    mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
+    export PATH="$HOME/bin:$REAL_PATH"
+    STORE="$HOME/.ssh/unique_keys"
+    "$REPO_ROOT/install.sh" >"$SANDBOX/install.$N" 2>&1 || fail "install failed"
+}
+# add_host CHAR NAME... ; then add_login USER TYPE [BITS]
+add_host() {
+    local c="$1" name; shift
+    ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N.hk_$c"
+    HKEY="$SANDBOX/$N.hk_$c.pub"
+    HDIR="$STORE/host-uuid/$(sha "$(blob "$HKEY")")"
+    mkdir -p -m 700 "$HDIR"
+    echo "$1 $(blob "$HKEY")" > "$HDIR/known_host_keys"; : > "$HDIR/config"
+    for name in "$@"; do ln -s "$HDIR" "$STORE/by-host/$name"; done
+    ( source "$STORE/bin/_ssh-unique-key.inc.sh"; write_host_pin "$HDIR"; index_host_keys "$HDIR" )
+}
+add_login() {
+    mkdir -p -m 700 "$HDIR/$1"
+    if [ -n "${3:-}" ]; then ssh-keygen -q -t "$2" -b "$3" -N "" -C "$1" -f "$HDIR/$1/identity"
+    else ssh-keygen -q -t "$2" -N "" -C "$1" -f "$HDIR/$1/identity"; fi
+}
+doctor() { OUT=$(ssh-doctor </dev/null 2>&1); STATUS=$?; }
+list() { OUT=$(ssh-list "$@" </dev/null 2>&1); STATUS=$?; }
+has_fail() { grep -q "\[FAIL\] .*$1" <<<"$OUT"; }
+has_warn() { grep -q "\[warn\] .*$1" <<<"$OUT"; }
+
+# --- ssh-doctor -----------------------------------------------------------------
+new_case "doctor: a healthy installation"
+add_host a alpha.test alias.test; add_login root ed25519
+before=$(snapshot)
+doctor
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "all good" grep -q "All good" <<<"$OUT"
+check "counts the store" grep -q "1 hosts, 2 names, 1 logins" <<<"$OUT"
+check "store untouched" [ "$(snapshot)" = "$before" ]
+
+new_case "doctor: broken pieces are failures, each with a fix"
+add_host a alpha.test; add_login root ed25519
+A_DIR="$HDIR"; A_KEY="$HKEY"
+add_host b beta.test; add_login root ed25519
+B_DIR="$HDIR"
+echo "* ssh-ed25519 AAAAstale" > "$A_DIR/known_hosts.pin"
+rm -f "$STORE/by-key/$(sha "$(blob "$HKEY")")"
+chmod 644 "$B_DIR/root/identity"
+ln -s "$STORE/host-uuid/$(printf '%064d' 0 | tr 0 c)" "$STORE/by-host/gone.test"
+echo "x y" > "$STORE/rehost.journal"
+before=$(snapshot)
+doctor
+check "exit 1" [ "$STATUS" -eq 1 ]
+check "stale pin" has_fail "alpha.test: pin files missing or out of date"
+check "missing index entry" has_fail "beta.test: not found by its host key"
+check "open private key" has_fail "root@beta.test: private key is readable by others"
+check "dangling name" has_fail "name gone.test points at a host that is gone"
+check "interrupted host-key change" has_fail "host-key change was interrupted"
+check "every failure says what to do" [ "$(grep -c '\[FAIL\]' <<<"$OUT")" -eq "$(grep -A1 '\[FAIL\]' <<<"$OUT" | grep -c -- '->')" ]
+check "store untouched" [ "$(snapshot)" = "$before" ]
+
+new_case "doctor: config problems"
+add_host a alpha.test; add_login root ed25519
+CFG="$HOME/.ssh/config"; cp "$CFG" "$SANDBOX/$N.cfg"
+rm -f "$STORE/bin/ssh-unique-key-conn"
+doctor
+check "missing helper is a failure" has_fail "names a helper that is missing"
+cp "$SANDBOX/$N.cfg" "$CFG"
+printf '# --- SSH-UNIQUE-KEY START ---\nHost keepme\n' > "$CFG"
+doctor
+check "damaged block is a failure" has_fail "block is damaged"
+printf '# --- SSH-UNIQUE-KEY START ---\nInclude %s/by-key/%%K/trusted.conf\n# --- SSH-UNIQUE-KEY END ---\n' "$STORE" > "$CFG"
+doctor
+check "old %K block is a failure" has_fail "old %K version"
+check "and so is the parse error it causes" has_fail "ssh cannot parse it"
+printf 'Host keepme\n' > "$CFG"
+doctor
+check "no block is a failure" has_fail "has no ssh-unique-key block"
+check "exit 1" [ "$STATUS" -eq 1 ]
+
+new_case "doctor: things to know about are warnings"
+add_host a alpha.test; add_login root ed25519; add_login old rsa 2048
+touch "$HDIR/root/identity.next"
+mkdir -p "$STORE/by-host/handmade.test/admin"
+ln -s "$HDIR" "$HDIR/$(basename "$HDIR")"
+printf '\nIdentityFile ~/.ssh/id_shared\n' >> "$HOME/.ssh/config"
+chmod 755 "$STORE"
+doctor
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "weak key, with the command that fixes it" has_warn "old@alpha.test: weak key (rsa-2048)" && grep -q "ssh-user-rotate --upgrade old@alpha.test" <<<"$OUT"
+check "unfinished rotation" has_warn "root@alpha.test: an identity rotation is unfinished"
+check "hand-made entry" has_warn "handmade.test: hand-made entry"
+check "stray link" has_warn "1 host(s) contain a stray link"
+check "shared key" has_warn "id_shared"
+check "open store dir behind a private ~/.ssh" has_warn "store directories open to others"
+refute "the stray link counted as a login" grep -q "logins" <<<"$(grep '\[warn\]' <<<"$OUT" | grep "$(basename "$HDIR")@")"
+chmod 755 "$HOME/.ssh"
+doctor
+check "open store dir behind an open ~/.ssh is a failure" has_fail "store directories open to others"
+chmod 700 "$HOME/.ssh"
+
+new_case "install repairs what doctor reports as reinstall-fixable"
+add_host a alpha.test; add_login root ed25519
+ln -s "$HDIR" "$HDIR/$(basename "$HDIR")"
+echo "* ssh-ed25519 AAAAstale" > "$HDIR/known_hosts.pin"
+chmod 755 "$STORE"; mkdir -p "$STORE/tmp"; chmod 755 "$STORE/tmp"
+"$REPO_ROOT/install.sh" >/dev/null 2>&1
+doctor
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "all good" grep -q "All good" <<<"$OUT"
+refute "stray link left" [ -L "$HDIR/$(basename "$HDIR")" ]
+check "store directory is 700" [ "$(stat -c %a "$STORE" 2>/dev/null || stat -f %Lp "$STORE")" = "700" ]
+
+# --- ssh-list -------------------------------------------------------------------
+new_case "list: hosts, names, logins and what needs attention"
+add_host a alpha.test alias1.test alias2.test; add_login root ed25519; add_login old rsa 2048
+A_DIR="$HDIR"
+ln -s "$HDIR" "$HDIR/$(basename "$HDIR")"
+add_host b beta.test
+mkdir -p -m 700 "$STORE/templates/yubi" "$HDIR/deploy"
+ssh-keygen -q -t ed25519 -N "" -f "$STORE/templates/yubi/id_ed25519"
+ln -s "../../../templates/yubi/id_ed25519" "$HDIR/deploy/identity"
+ln -s "../../../templates/yubi/id_ed25519.pub" "$HDIR/deploy/identity.pub"
+rm -f "$HDIR/pinned.conf"
+mkdir -p "$STORE/by-host/handmade.test/admin"
+ssh-keygen -q -t ed25519 -N "" -f "$STORE/by-host/handmade.test/admin/identity"
+before=$(snapshot)
+list
+check "exit 0" [ "$STATUS" -eq 0 ]
+# Names are listed alphabetically: alias1.test comes before alpha.test.
+check "first name and alias count" grep -qE '^alias1\.test \(\+2\) +(old|root) ' <<<"$OUT"
+check "key type" grep -qE ' root +ed25519 ' <<<"$OUT"
+check "weak key flagged" grep -qE ' old +rsa-2048 .*weak' <<<"$OUT"
+check "template login" grep -qE ' deploy +template:yubi ' <<<"$OUT"
+check "unpinned host flagged" grep -qE '^beta\.test .*not pinned' <<<"$OUT"
+check "hand-made entry listed" grep -qE '^handmade\.test +admin .*hand-made' <<<"$OUT"
+refute "stray link listed as a user" grep -q "$(basename "$A_DIR")" <<<"$OUT"
+list --weak
+check "--weak shows the weak login" grep -qE ' old +rsa-2048' <<<"$OUT"
+refute "--weak shows strong logins" grep -qE ' root +ed25519' <<<"$OUT"
+list --json
+check "--json is one valid object per line" python3 -c 'import json,sys; [json.loads(l) for l in sys.stdin]' <<<"$OUT"
+check "--json carries all names" python3 -c 'import json,sys; r=[json.loads(l) for l in sys.stdin]; a=[x for x in r if "alpha.test" in x["names"]][0]; assert sorted(a["names"])==["alias1.test","alias2.test","alpha.test"]; assert any(l["weak"] for l in a["logins"])' <<<"$OUT"
+list alpha.test
+check "detail: all names" grep -q "alias1.test alias2.test alpha.test" <<<"$OUT"
+check "detail: host-key fingerprint" grep -q "$(ssh-keygen -l -f "$SANDBOX/$N.hk_a.pub" | awk '{print $2}')" <<<"$OUT"
+check "detail: pinned" grep -q "pinned: *yes" <<<"$OUT"
+list nothere.test
+check "unknown host is an error" [ "$STATUS" -ne 0 ]
+list '../x'
+check "hostile name refused" [ "$STATUS" -ne 0 ]
+check "store untouched" [ "$(snapshot)" = "$before" ]
+
+new_case "list: empty store"
+list
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "only the header" [ "$(grep -c . <<<"$OUT")" -eq 1 ]
+
+export HOME="$REAL_HOME" PATH="$REAL_PATH"
+exit "$rc"
