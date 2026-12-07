@@ -59,8 +59,16 @@ if [ -n "$COMMENT_TEXT" ] && [ "$NO_COMMENT" -eq 1 ]; then err "Use either --com
 if [ -n "$COMMENT_TEXT" ] && ! is_valid_notice_text "$COMMENT_TEXT"; then
     err "--comment takes one line of at most 300 characters."
 fi
-HOST_NAME=$(get_host_from_arg "$USER_HOST_ARG")
-USER_NAME=$(get_user_from_arg "$USER_HOST_ARG")
+# Every input is validated before anything touches the network or the store.
+case "$USER_HOST_ARG" in
+    *@*) validate_user_host "$USER_HOST_ARG" >/dev/null || exit 1
+         USER_NAME="${USER_HOST_ARG%@*}"; HOST_NAME="${USER_HOST_ARG#*@}" ;;
+    *)   HOST_NAME=$(validate_hostname "$USER_HOST_ARG") || exit 1
+         USER_NAME=$(validate_user "$(id -un)") || exit 1
+         USER_HOST_ARG="$USER_NAME@$HOST_NAME" ;;
+esac
+if [ -n "$TEMPLATE_NAME" ]; then validate_template_name "$TEMPLATE_NAME" >/dev/null || exit 1; fi
+if [ -n "$KEY_COMMENT" ]; then validate_key_comment "$KEY_COMMENT" >/dev/null || exit 1; fi
 
 # Set default key comment if not provided
 if [ -z "$KEY_COMMENT" ]; then
@@ -192,16 +200,17 @@ if [ ! -f "$KEY_FILE" ]; then
             fi
             
             if [ "$NEED_LOGIN" -eq 1 ]; then
-                LOGIN_OPTS=""
+                LOGIN_OPTS=()
                 if [ -f "$T_PATH/.issuer" ]; then
-                    ISSUER=$(cat "$T_PATH/.issuer")
+                    ISSUER=$(head -1 "$T_PATH/.issuer")
+                    is_valid_issuer_url "$ISSUER" || err "The issuer stored in $T_PATH/.issuer is not a plain https URL; fix it with: ssh-template generate-opk $TEMPLATE_NAME"
                     info "Refreshing credentials via opkssh (Issuer: $ISSUER)..."
-                    LOGIN_OPTS="--issuer $ISSUER"
+                    LOGIN_OPTS=(--issuer "$ISSUER")
                 else
                     info "Refreshing credentials via opkssh..."
                 fi
                 
-                opkssh login $LOGIN_OPTS
+                opkssh login ${LOGIN_OPTS[@]+"${LOGIN_OPTS[@]}"}
                 
                 # --- VALIDATION: Check if credentials actually updated ---
                 if [ ! -f "$CERT_PATH" ]; then

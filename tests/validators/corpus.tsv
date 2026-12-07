@@ -1,0 +1,129 @@
+# Shared golden corpus for bin/_validators.inc.sh and lib/ssh_ui/validators.py.
+# kind<TAB>accept|reject<TAB>input. Escapes in input: \xHH (a byte), \n, \t, \\.
+# Both test runners decode the input to bytes the same way; rows with \x00 run in
+# Python only (a bash string, like an argv entry, cannot contain NUL).
+user	accept	remco
+user	accept	_svc.account
+user	accept	a
+user	accept	deploy-bot
+user	accept	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+user	reject	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+user	reject	
+user	reject	-l
+user	reject	..
+user	reject	.
+user	reject	user name
+user	reject	ro\nt
+user	reject	r\xc3\xb6ot
+user	reject	root$
+user	reject	root;id
+user	reject	../etc
+user	reject	a/b
+user	reject	root\t
+hostname	accept	server.example.com
+hostname	accept	10.0.0.1
+hostname	accept	localhost
+hostname	accept	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+hostname	accept	xn--bcher-kva.example
+hostname	reject	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+hostname	reject	host:22
+hostname	reject	host`id`
+hostname	reject	$(id)
+hostname	reject	-oProxyCommand=x
+hostname	reject	..
+hostname	reject	ex ample.com
+hostname	reject	example.com\n
+hostname	reject	ex\xc3\xa1mple.com
+hostname	reject	[::1]
+hostname	reject	::1
+hostname	reject	a_b.com
+hostname	reject	
+user_host	accept	root@10.0.0.1
+user_host	accept	deploy-bot@host.example.com
+user_host	accept	a@b
+user_host	reject	roothost
+user_host	reject	a@b@c
+user_host	reject	root@host; rm -rf /
+user_host	reject	root@host$(id)
+user_host	reject	-oProxyCommand=x@host
+user_host	reject	root@-host
+user_host	reject	..@host
+user_host	reject	root@..
+user_host	reject	@host
+user_host	reject	root@
+user_host	reject	root@host\n
+uuid	accept	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+uuid	accept	0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+uuid	reject	AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+uuid	reject	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+uuid	reject	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+uuid	reject	gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg
+uuid	reject	
+uuid	reject	-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+template_name	accept	work_yubikey-2
+template_name	accept	work
+template_name	accept	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+template_name	reject	../escape
+template_name	reject	a.b
+template_name	reject	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+template_name	reject	-x
+template_name	reject	..
+template_name	reject	a b
+template_name	reject	
+template_name	reject	t\xc3\xa9
+key_comment	accept	user@host 2026
+key_comment	accept	remco@direct.test
+key_comment	accept	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+key_comment	reject	no'quotes
+key_comment	reject	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+key_comment	reject	a\tb
+key_comment	reject	a"b
+key_comment	reject	a$(id)
+key_comment	reject	-x
+key_comment	reject	a\nb
+key_comment	reject	
+term_id	accept	abc123_-
+term_id	reject	abc/123
+term_id	reject	
+key_type	accept	ed25519
+key_type	accept	ed25519_sk
+key_type	accept	ecdsa
+key_type	accept	rsa
+key_type	reject	dsa
+key_type	reject	
+key_type	reject	ED25519
+key_type	reject	ed25519 
+key_type	reject	rsa\n
+issuer_url	accept	https://accounts.google.com
+issuer_url	accept	https://login.microsoftonline.com/common/v2.0
+issuer_url	accept	https://gitlab.com
+issuer_url	accept	https://idp.example.com:8443/realms/x
+issuer_url	reject	http://example.com
+issuer_url	reject	https://evil.com --flag
+issuer_url	reject	https://a.com;id
+issuer_url	reject	https://a.com/$(id)
+issuer_url	reject	https://a.com/x?y=1
+issuer_url	reject	google
+issuer_url	reject	https://
+issuer_url	reject	https://a.com:123456
+issuer_url	reject	https://a.com\n
+issuer_url	reject	https://a.com/x y
+notice_text	accept	Production database - be careful
+notice_text	accept	-starts with a dash
+notice_text	accept	Prod box: "be careful" $(nothing) #
+notice_text	accept	\xc3\x9cn\xc3\xafc\xc3\xb6d\xc3\xa9 ok \xe2\x9c\x93
+notice_text	accept	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+notice_text	accept	it's 'quoted' \\ too
+notice_text	reject	two\nlines
+notice_text	reject	tab\there
+notice_text	reject	bell\x07
+notice_text	reject	del\x7f
+notice_text	reject	c1\xc2\x85
+notice_text	reject	rtl\xe2\x80\xae
+notice_text	reject	isolate\xe2\x81\xa6
+notice_text	reject	bad utf8 \xff
+notice_text	reject	
+notice_text	reject	xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+notice_text	reject	esc\x1b[31m
+user	reject	root\x00
+notice_text	reject	a\x00b

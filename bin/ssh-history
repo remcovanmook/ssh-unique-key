@@ -65,10 +65,12 @@ case "$COMMAND" in
         ;;
     keys)
         [ -n "${1:-}" ] || usage 1
+        validate_hostname "$1" >/dev/null || exit 1
         echo "History for host: $1"
         show host "$1"
         ;;
     templates)
+        if [ -n "${1:-}" ]; then validate_template_name "$1" >/dev/null || exit 1; fi
         if [ -z "${1:-}" ]; then echo "Template operations:"; else echo "History for template: $1"; fi
         show template "${1:-}"
         ;;
