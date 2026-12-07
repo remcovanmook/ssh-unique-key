@@ -146,12 +146,15 @@ refresh_host_state() {
         mkdir -p -m 700 "$KEY_DIR"
         count=0
         stray=0
+        notices=0
         for dir in "$UUID_DIR"/*/; do
             # Links an old ssh-new bug left inside host directories.
             while IFS= read -r l; do
                 [ -n "$l" ] && rm -f "$l" && stray=$((stray + 1))
             done < <(nested_host_links "${dir%/}")
             [ -f "$dir/known_host_keys" ] || continue
+            # Notice text an older ssh-new put inside a shell command (W2).
+            [ -n "$(convert_old_notice "${dir%/}")" ] && notices=$((notices + 1))
             if write_host_pin "${dir%/}" && index_host_keys "${dir%/}"; then
                 count=$((count + 1))
             else
@@ -160,6 +163,7 @@ refresh_host_state() {
         done
         [ "$count" -eq 0 ] || msg "Refreshed host-key pins and index for $count existing host(s)."
         [ "$stray" -eq 0 ] || msg "Removed $stray stray link(s) an older ssh-new left inside host directories."
+        [ "$notices" -eq 0 ] || msg "Moved $notices --comment notice(s) out of a shell command into notice.txt."
     )
 }
 

@@ -18,6 +18,7 @@ usage() {
     echo "  --template <name>   Use a key template"
     echo "  --legacy            Enable outdated algorithms (rsa/dss/cbc)"
     echo "  --comment \"text\"    Display this message BEFORE connecting"
+    echo "  --no-comment        Remove that message"
     echo "  --key-comment \"text\"  Set the public key comment (description)"
     echo "  -v, --verbose       Enable verbose output"
     echo "  -h, --help          Show this help message"
@@ -29,6 +30,7 @@ TEMPLATE_NAME=""
 LEGACY_MODE=0
 NO_CONNECT=0
 COMMENT_TEXT=""
+NO_COMMENT=0
 KEY_COMMENT=""
 POSITIONAL_ARGS=()
 
@@ -41,6 +43,7 @@ while [[ $# -gt 0 ]]; do
         --legacy) LEGACY_MODE=1; shift ;;
         --no-connect) NO_CONNECT=1; shift ;;
         --comment) COMMENT_TEXT="$2"; shift 2 ;;
+        --no-comment) NO_COMMENT=1; shift ;;
         --key-comment) KEY_COMMENT="$2"; shift 2 ;;
         -*|--*) err "Unknown option $1"; usage ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
@@ -52,6 +55,10 @@ if [ ${#POSITIONAL_ARGS[@]} -ne 1 ]; then
 fi
 
 USER_HOST_ARG="${POSITIONAL_ARGS[0]}"
+if [ -n "$COMMENT_TEXT" ] && [ "$NO_COMMENT" -eq 1 ]; then err "Use either --comment or --no-comment."; fi
+if [ -n "$COMMENT_TEXT" ] && ! is_valid_notice_text "$COMMENT_TEXT"; then
+    err "--comment takes one line of at most 300 characters."
+fi
 HOST_NAME=$(get_host_from_arg "$USER_HOST_ARG")
 USER_NAME=$(get_user_from_arg "$USER_HOST_ARG")
 
@@ -273,11 +280,11 @@ if [ "$LEGACY_MODE" -eq 1 ]; then
     fi
 fi
 
-if [ -n "$COMMENT_TEXT" ]; then
-    # Sanitize comment text: strip single quotes and backslashes to prevent shell injection
-    SAFE_COMMENT=$(printf '%s' "$COMMENT_TEXT" | tr -d "'\\" )
-    sed -i.bak '/^Match host %h exec/d' "$CONF" && rm -f "$CONF.bak"
-    echo "Match host %h exec \"echo -e '\033[1;33m[NOTE] $SAFE_COMMENT\033[0m' >&2\"" >> "$CONF"
+# --comment: the text is data. It goes into notice.txt; the config line that
+# shows it is a constant that names that file (W2: the text used to be
+# interpolated into a shell command in the config).
+if [ -n "$COMMENT_TEXT" ] || [ "$NO_COMMENT" -eq 1 ]; then
+    set_host_notice "$CANONICAL" "$COMMENT_TEXT" || err "Could not set the notice for $HOST_NAME."
 fi
 
 # Pin plain `ssh <host>` to the stored host keys (see write_host_pin).

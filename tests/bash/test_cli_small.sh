@@ -65,6 +65,46 @@ refute "keys <host> treats the name as a pattern" grep -q "alphaXtest" <<<"$out"
 out=$(ssh-history list -n x 2>&1 </dev/null); st=$?
 check "-n needs a number" [ "$st" -ne 0 ]
 
+CASE="--comment notice: the text is data, never part of a command (W2)"
+PWNED="$SANDBOX/pwned"
+EVIL='x" exec "touch '"$PWNED"' #'
+notice_cfg() { printf 'Host alpha.test\n    Include "%s/config"\n' "$D" > "$SANDBOX/notice.cfg"; }
+notice_cfg
+# The old style, as an older ssh-new wrote it (quotes and backslashes were
+# stripped, nothing else). Two things were wrong with it: "Match host %h"
+# never matches (ssh does not expand %h in a host pattern), so the notice was
+# never shown; and a double quote in the text breaks the line, after which
+# ssh refuses every connection to the host.
+printf 'Match host %%h exec "echo -e '"'"'\\033[1;33m[NOTE] %s\\033[0m'"'"' >&2"\n' "plain note" >> "$D/config"
+err=$(ssh -F "$SANDBOX/notice.cfg" -G alpha.test 2>&1 >/dev/null </dev/null)
+refute "precondition: the old line shows its notice" grep -q "plain note" <<<"$err"
+cp "$D/config" "$SANDBOX/config.oldplain"
+SAFE=$(printf '%s' 'x"; touch it; echo "' | tr -d "'\\")
+printf 'Match host %%h exec "echo -e '"'"'\\033[1;33m[NOTE] %s\\033[0m'"'"' >&2"\n' "$SAFE" >> "$D/config"
+refute "precondition: a quote in the old line breaks the host's config" ssh -F "$SANDBOX/notice.cfg" -G alpha.test
+cp "$SANDBOX/config.oldplain" "$D/config"
+out=$(ssh-doctor 2>&1 </dev/null)
+check "ssh-doctor flags the old line" grep -q "notice is built into a shell command" <<<"$out"
+( source "$K/bin/_ssh-unique-key.inc.sh"; convert_old_notice "$D" >/dev/null )
+refute "old line left after conversion" grep -q 'echo -e' "$D/config"
+check "the text moved into notice.txt" grep -qxF 'Note: plain note' "$D/notice.txt"
+err=$(ssh -F "$SANDBOX/notice.cfg" -G alpha.test 2>&1 >/dev/null </dev/null)
+check "ssh now shows the notice" grep -qxF 'Note: plain note' <<<"$err"
+( source "$K/bin/_ssh-unique-key.inc.sh"; set_host_notice "$D" "$EVIL" )
+check "set again: exactly one constant line pair" [ "$(grep -c '^Match !final exec "cat ' "$D/config")" -eq 1 ]
+refute "user text in the config" grep -qF 'touch' "$D/config"
+check "text with quotes and shell syntax: ssh still parses the config" ssh -F "$SANDBOX/notice.cfg" -G alpha.test
+refute "and nothing in the text ran" [ -e "$PWNED" ]
+check "the notice is shown verbatim" grep -qF "Note: $EVIL" <<<"$(ssh -F "$SANDBOX/notice.cfg" -G alpha.test 2>&1 >/dev/null </dev/null)"
+check "other options kept" grep -q "^LocalForward " "$D/config"
+check "notice.txt is private" [ "$(stat -c %a "$D/notice.txt" 2>/dev/null || stat -f %Lp "$D/notice.txt")" = "600" ]
+( source "$K/bin/_ssh-unique-key.inc.sh"; set_host_notice "$D" "" )
+refute "removal left the notice line" grep -q 'notice.txt' "$D/config"
+refute "removal left notice.txt" [ -e "$D/notice.txt" ]
+check "removal kept other options" grep -q "^LocalForward " "$D/config"
+( source "$K/bin/_ssh-unique-key.inc.sh"; set_host_notice "$D" $'two\nlines' ) 2>/dev/null
+check "a multi-line notice is refused" [ "$?" -ne 0 ] && [ ! -e "$D/notice.txt" ]
+
 CASE="-V is version and -v is verbose, as in ssh"
 for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-rotate ssh-user-rotate ssh-list ssh-doctor ssh-history ssh-backup ssh-restore; do
     out=$("$cmd" -V 2>&1 </dev/null)
