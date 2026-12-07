@@ -206,7 +206,6 @@ fi
 
 # --- Config Generation ---
 CONF="$CANONICAL/config"
-TRUSTED_CONF="$CANONICAL/trusted.conf"
 
 if [ ! -f "$CONF" ]; then
     touch "$CONF" && chmod 600 "$CONF"
@@ -230,14 +229,8 @@ if [ -n "$COMMENT_TEXT" ]; then
     echo "Match host %h exec \"echo -e '\033[1;33m[NOTE] $SAFE_COMMENT\033[0m' >&2\"" >> "$CONF"
 fi
 
-cat > "$TRUSTED_CONF" << EOF
-# Trusted by cryptographic path lookup (%K)
-StrictHostKeyChecking no
-UserKnownHostsFile /dev/null
-LogLevel ERROR
-Include $CONF
-EOF
-chmod 600 "$TRUSTED_CONF"
+# Pin plain `ssh <host>` to the stored host keys (see write_host_pin).
+write_host_pin "$CANONICAL" || err "Could not write host pin files in $CANONICAL."
 
 # --- Finishing Up ---
 if [ "$NO_CONNECT" -eq 0 ]; then

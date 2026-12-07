@@ -35,7 +35,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 | --- | --------- | ---------- | ---------------------- |
 | A | Remote-server admin / partial server compromise | Read `authorized_keys` on one host they control | Cannot correlate the captured public key to any other host — per-host uniqueness makes the key worthless beyond that one server |
 | B | Mass scanner (Shodan, Censys, internet-wide SSH probes) | Snapshot of public-facing SSH server keys and accepted auth | Cannot search by public key to find other servers belonging to the same user |
-| C | On-path MITM during an existing host's reconnection | Substitute host keys | `ssh-new` and connect-time `%K`-based config lookup both pin to stored host keys; mismatch aborts the operation. Every connection `ssh-new`/`ssh-user-rotate` makes themselves (`ssh-copy-id`, key verification, the post-provision `ssh`) is pinned to the stored scan via `UserKnownHostsFile` + `StrictHostKeyChecking=yes` — never `accept-new`, which would both accept an unscanned key and write it into the default `known_hosts` |
+| C | On-path MITM during an existing host's reconnection | Substitute host keys | `ssh-new` and every later plain `ssh host` (through the host's generated `pinned.conf`, §6) pin to the stored host keys; mismatch aborts the operation. Every connection `ssh-new`/`ssh-user-rotate` makes themselves (`ssh-copy-id`, key verification, the post-provision `ssh`) is pinned to the stored scan via `UserKnownHostsFile` + `StrictHostKeyChecking=yes` — never `accept-new`, which would both accept an unscanned key and write it into the default `known_hosts` |
 | D | Local non-malicious footgun | User shares screenshot, runs a backup tool, `find` over `$HOME` | Keys are siloed under `~/.ssh/unique_keys/` (not the conventional `id_rsa`); 0700/0600 perms throughout |
 | E | Web UI cross-origin attacker | Malicious page tries to drive the local UI server | Server binds to 127.0.0.1 only; random port; CORS pinned to the served port; auth via one-time URL token exchanged for HTTP-only `SameSite=Strict` cookie |
 | F | Supply-chain attacker against our dependencies | Compromise pypi/unpkg/npm or our install-time download path | All Python = stdlib; all JS vendored at known versions with recorded SHA-384 checksums; no network fetch at install/runtime; CI verifies vendored files match recorded hashes |
@@ -57,6 +57,7 @@ A second design pillar is **dependency minimisation.** Every external package is
 - **W4: Inconsistent auth on web UI.** *(Resolved in Phase 1.)* The stdlib rewrite authenticates centrally in the dispatcher: every non-public path (only `/assets`, `/favicon.ico`, `/robots.txt` are public) requires the cookie before routing, and the WebSocket upgrade verifies both the cookie and a localhost `Origin` before `pty.fork()`.
 - **W5: Install-time network fetch with no integrity check.** [install.sh](install.sh) currently `curl`s `xterm@latest` / `socket.io-client@4` from unpkg with no version pin and no hash. This is the largest unmitigated supply-chain hole. Will be replaced by vendored copies committed to the repo.
 - **W9: `ssh-rotate` and `ssh-template-rotate` reference undefined helpers** (`validate_hostname`, `CONFIG_DIR`, `validate_template`, `get_hosts_using_template`, `log`). The scripts are unrunnable as shipped. Rebuilt in Phase 5.
+- **W11: the `%K` config block never worked and broke ssh on install.** *(Resolved; see §6 "Why not `%K`".)* Day-to-day connections were silently verified against the ordinary `~/.ssh/known_hosts` instead of the stored keys, for anyone who had hand-removed the fatal lines.
 - **W10: `ssh-user-rotate` could lock the user out.** *(Resolved by the rotation rebuild; see §7.)* The original kept the new key in a temp file deleted on exit, removed the old key from the host before the local swap, and "verified" the new key with a login that the old key (offered through the user's own config) could satisfy. It also relied on `ssh-copy-id`, which skips installation when an offered key already logs in.
 
 ---
@@ -100,8 +101,9 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 ├── host-uuid/                          0700  parent of all host identities
 │   └── <sha256>/                       0700  one host identity; <sha256> = §5
 │       ├── known_host_keys             0644  sorted ssh-keyscan output (full key set)
-│       ├── config                      0600  host-specific ssh_config snippet
-│       ├── trusted.conf                0600  by-key-path ssh_config (StrictHostKeyChecking no)
+│       ├── config                      0600  host-specific ssh_config snippet (user-editable via ssh-conf)
+│       ├── known_hosts.pin             0600  generated: stored keys under host pattern "*" (§6)
+│       ├── pinned.conf                 0600  generated: pin + identity + Include config (§6)
 │       ├── notice.txt                  0600  optional; ssh-new --comment payload (W2 fix)
 │       └── <user>/                     0700  one per remote username
 │           ├── identity                0600  private key OR symlink → templates/<name>/...
@@ -109,7 +111,7 @@ All paths are relative to `$BASE_DIR = ~/.ssh/unique_keys`. The base directory i
 │           ├── identity.next[.pub]     0600  transient; a rotation in flight (see §7)
 │           ├── .rotate.lock/           0700  transient; holds the rotating process's pid
 │           └── identity-cert.pub       0644  OPK certificate symlink (OPK templates only)
-├── by-key/                             0700  index by base64 host key
+├── by-key/                             0700  index by base64 host key (maintained, currently unread; W11)
 │   └── <base64>/ → ../host-uuid/<sha256>     symlink; key includes "/" → nested dirs
 ├── by-host/                            0700  index by hostname (fallback)
 │   └── <hostname> → ../host-uuid/<sha256>    symlink
@@ -175,33 +177,53 @@ Templates exist so that one logical credential (a YubiKey, an opkssh certificate
 
 ```text
 # --- SSH-UNIQUE-KEY START ---
-Include ~/.ssh/unique_keys/config-top.d/*
-Include ~/.ssh/unique_keys/by-key/%K/trusted.conf
-IdentityFile ~/.ssh/unique_keys/by-key/%K/%r/identity
-Include ~/.ssh/unique_keys/by-host/%h/config
-IdentityFile ~/.ssh/unique_keys/by-host/%h/%r/identity
-Include ~/.ssh/unique_keys/config-bottom.d/*
+Include "~/.ssh/unique_keys/config-top.d/*"
+Include "~/.ssh/unique_keys/by-host/%h/pinned.conf"
+Include "~/.ssh/unique_keys/config-bottom.d/*"
 # --- SSH-UNIQUE-KEY END ---
 ```
 
+(Written with the absolute home path, and quoted so a home directory containing spaces works.)
+
+`by-host/<name>` is a symlink to the host's `host-uuid/<sha256>/` directory, so the middle line resolves to that host's generated `pinned.conf`:
+
+```text
+UserKnownHostsFile "<host dir>/known_hosts.pin"
+GlobalKnownHostsFile /dev/null
+StrictHostKeyChecking yes
+UpdateHostKeys no
+IdentityFile "<host dir>/%r/identity"
+Include "<host dir>/config"
+```
+
+### How a plain `ssh host` is pinned
+
+`known_hosts.pin` holds exactly the keys stored at provisioning time, each under the host pattern `*`. Because the file is only ever reached through this one host's `pinned.conf`, the wildcard is scoped to names the user has linked to this host — and it makes the pin hold for every alias, IP address, `HostName` override and port without per-name bookkeeping. With `StrictHostKeyChecking yes` and the system-wide file disabled, ssh accepts those keys and nothing else: a server presenting any other key fails with "Host key verification failed", and nothing is ever learned or written (`UpdateHostKeys no`).
+
+Both generated files are written by `write_host_pin` (in `_ssh-unique-key.inc.sh`), called by `ssh-new` and, for existing hosts, by `install.sh`. They are derived data: `known_host_keys` remains the source of truth.
+
+**Invariants:**
+
+1. `known_hosts.pin` contains only keys from `known_host_keys`, which only `ssh-new` writes, after a successful scan-vs-stored diff. An empty or unparseable `known_host_keys` never replaces an existing pin.
+2. The pin settings precede `Include config`. ssh keeps the *first* value it sees for a setting, so nothing in the user-editable per-host `config` (or `config-bottom.d`) can loosen them. `config-top.d` is read earlier and can — that is its documented purpose.
+3. `IdentityFile` names the host directory directly, so it does not depend on `%h` still being the name the user typed after a `HostName` override.
+
 ### Token semantics
 
-- `%K` — the base64-encoded host public key OpenSSH has just verified. Only available *after* host-key verification, so anything `Include`d under `by-key/%K/` is keyed by a cryptographically attested identity.
-- `%h` — the literal hostname/alias as typed by the user. Available before connection; used as a pre-verification fallback (and the only path on macOS's stock SSH, which lacks `%K`).
-- `%r` — the remote username.
+- `%h` — the hostname or alias as typed by the user. The only token the block needs, and one ssh accepts in `Include`.
+- `%r` — the remote username, expanded in `IdentityFile` at connect time.
 
-### Why `StrictHostKeyChecking no` is safe inside `trusted.conf`
+### Why not `%K` (W11)
 
-The `by-key/<key>/` directory exists *only* if `ssh-new` previously stored `<key>` in `known_host_keys` for this host. Reaching that path means OpenSSH has already verified the server presented exactly that key. The `Include` only fires when verification has already succeeded, so `StrictHostKeyChecking no` is a no-op — the path itself *is* the check. `UserKnownHostsFile /dev/null` then suppresses the redundant warning OpenSSH would emit about an unrecorded host.
+The original design keyed the lookup on `%K`, the base64 host key, through `Include by-key/%K/trusted.conf`, with `trusted.conf` turning host-key checking *off* on the argument that reaching the path proved the key. Current OpenSSH does not accept `%K` there: ssh_config(5) defines it only for `KnownHostsCommand`. Tested on 10.6p2 (portable, macOS), Apple's 10.3p1 and Ubuntu 26.04's 10.2p1, with the same result on all three: in `Include` it is a fatal parse error (`unknown key %K`) that makes every `ssh` invocation fail, and in `IdentityFile` the same error is raised at connect time. On those clients a fresh install broke ssh outright.
 
-This is the single most important invariant in the design. If anything ever causes `by-key/<wrong-key>/trusted.conf` to exist for a host whose key has changed, the safety argument collapses. Currently enforced by:
+Older clients behaved differently, which is how the design came about. Up to OpenSSH 9.6 `Include` paths got no token expansion at all (it first appears in the 9.9 source), so the `Include by-key/%K/…` line was read as a literal path that never matched and was silently skipped, leaving the `by-host/%h` lines to do the work without any error. Whether `IdentityFile by-key/%K/…` was ever honoured on those versions has not been verified on a real pre-9.9 client; the 8.2 source treats an unknown token there as fatal. `install.sh` now asks the ssh on `PATH` to parse the block (`ssh -G`) before touching `~/.ssh/config`, replaces an old block in place (keeping a timestamped backup), and deletes any leftover `trusted.conf`.
 
-1. `by-key/<base64>` is only created/refreshed by `ssh-new` after a successful scan-vs-stored diff.
-2. `ssh-rotate` (when fixed; see W9) is the only path that updates `by-key/` symlinks for an existing host. (`ssh-user-rotate` rotates *identity* keys and never touches `by-key/` or `known_host_keys`.)
+`ssh-new` still maintains the `by-key/` index (and `ssh-del` cleans it up), but nothing reads it. Whether to keep it as an index or remove it is an open decision (§10).
 
 ### Precedence
 
-`config-top.d/*` wins (user overrides); then by-key (cryptographic); then by-host (TOFU); then `config-bottom.d/*` (defaults). OpenSSH applies the *first* value seen for any setting that isn't list-typed.
+`config-top.d/*` wins (user overrides); then the host's pin and identity; then the host's own `config`; then `config-bottom.d/*` (defaults). OpenSSH applies the *first* value seen for any setting that isn't list-typed.
 
 ---
 
@@ -233,7 +255,7 @@ This is the single most important invariant in the design. If anything ever caus
 10. If --comment: write text to host-uuid/UUID/notice.txt; emit
        Match host %h exec "cat ~/.ssh/unique_keys/host-uuid/UUID/notice.txt"
     No interpolation of user text into the config file (W2 fix).
-11. Write trusted.conf (StrictHostKeyChecking no, Include config)
+11. write_host_pin: generate known_hosts.pin and pinned.conf (§6)
 12. ssh-copy-id -o UserKnownHostsFile=host-uuid/UUID/known_host_keys
                 -o StrictHostKeyChecking=yes
     (unless --no-connect or cert-only auth; pins the deployment connection
@@ -247,11 +269,11 @@ This is the single most important invariant in the design. If anything ever caus
 ### `ssh user@host` (after provisioning)
 
 ```text
-1. OpenSSH reads ~/.ssh/config; sees Include by-host/<host>/config
-2. OpenSSH connects, performs host-key verification
-3. After verification, OpenSSH re-evaluates Match-style includes with %K bound
-4. Include by-key/%K/trusted.conf  →  IdentityFile by-key/%K/%r/identity
-5. Authenticate with the unique per-host key
+1. OpenSSH reads ~/.ssh/config; Include by-host/<host>/pinned.conf resolves
+   to this host's pin, identity file and options
+2. OpenSSH connects and verifies the server's key against known_hosts.pin
+   only (StrictHostKeyChecking yes); any other key aborts the connection
+3. Authenticate with the unique per-host key
 ```
 
 ### `ssh-user-rotate <user@host> | --host <host> | --all`
@@ -424,6 +446,8 @@ Python `logger` to stderr is kept for WebSocket lifecycle / PTY-spawn debug outp
 ## 10. Open questions / decisions deferred
 
 - **UUID derivation under partial scans.** Three options on the table; see W1. Decision in `REFACTOR.md` Phase 3.
+- **The `by-key/` index.** Nothing reads it now that the config block cannot use `%K` (W11). Keep it as an index for tooling (e.g. "which host owns this key?") or stop maintaining it and drop it from the schema.
+- **`IdentitiesOnly`.** Without it ssh may also offer agent and default keys to a provisioned host, which shows that server public keys meant for other hosts. Adding `IdentitiesOnly yes` to `pinned.conf` would close that, but needs checking against the hardware-key and OpenPubKey template flows first.
 - **Where does `opkssh login` actually deposit the certificate?** The current OPK flow asks the user for the path because we don't know. Pinning this (or wrapping opkssh) would remove a sharp edge.
 - **Should the web UI support remote (non-localhost) operation?** No, by current decision. Going remote would require TLS, real auth, CSRF tokens. Out of scope.
 
