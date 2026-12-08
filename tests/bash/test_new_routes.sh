@@ -118,6 +118,10 @@ echo "[127.0.0.1]:$PORT_J $(awk '{print $1" "$2}' "$S/hk_J.pub")" > "$HOME/.ssh/
 SIGALGS=$(ssh -F /dev/null -v -p "$PORT_D" -o PreferredAuthentications=none -o BatchMode=yes \
     -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no "$ME@127.0.0.1" true 2>&1 </dev/null |
     sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' | head -1)
+# This machine's only ssh, for the key types it may use (see local_ssh_clients):
+# a second, older system ssh would rule the hybrid out.
+export SSHUK_SSH_CLIENTS
+SSHUK_SSH_CLIENTS=$(command -v ssh)
 PQ_EXPECTED=0
 if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
     case ",$SIGALGS," in *,ssh-mldsa44-ed25519,*) PQ_EXPECTED=1 ;; esac

@@ -200,6 +200,9 @@ refute "no ECDSA curve is weak" grep -q "ecdsa" <<<"$OUT"
 new_case "the key ladder: post-quantum on top, the rest upgradable"
 add_host a alpha.test; add_login root ed25519
 add_host b beta.test
+# This machine's only ssh, for the key types it may use (see local_ssh_clients).
+export SSHUK_SSH_CLIENTS
+SSHUK_SSH_CLIENTS=$(command -v ssh)
 if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
     add_login pq mldsa44-ed25519
     list
@@ -217,6 +220,16 @@ assert d["root"]["rank"] == 40 and d["root"]["upgradable"] is True' <<<"$OUT"
     check "doctor: still all good" [ "$STATUS" -eq 0 ]
     check "doctor: still all good" grep -q "All good" <<<"$OUT"
     check "doctor: counts the one login below the hybrid" grep -q "\[info\] 1 login(s) could move to the post-quantum hybrid" <<<"$OUT"
+
+    # A second, older ssh on this machine cannot load the hybrid key.
+    OLD_SSH="$SANDBOX/old-ssh"
+    # shellcheck disable=SC2016  # $1/$2 belong to the script being written
+    printf '#!/bin/sh\n[ "$1" = -Q ] || exit 1\n"%s" -Q "$2" | grep -v mldsa\n' "$SSHUK_SSH_CLIENTS" > "$OLD_SSH"
+    chmod 755 "$OLD_SSH"
+    SSHUK_SSH_CLIENTS="$SSHUK_SSH_CLIENTS:$OLD_SSH" doctor
+    check "doctor: warns about a key another ssh here cannot load" has_warn "pq@beta.test: mldsa44-ed25519 key, which $OLD_SSH cannot load"
+    check "doctor: says how to fix it" grep -qF -- "-> ssh-user-rotate pq@beta.test" <<<"$OUT"
+    refute "doctor: no hybrid hint when not every ssh here can use it" grep -q "could move to the post-quantum" <<<"$OUT"
 else
     add_login other ed25519
     list --upgradable
@@ -224,6 +237,7 @@ else
     doctor
     refute "doctor: no hybrid hint when this ssh cannot make one" grep -q "post-quantum" <<<"$OUT"
 fi
+unset SSHUK_SSH_CLIENTS
 
 new_case "doctor: a link an older ssh-new left inside a hand-made entry"
 add_host a alpha.test; add_login root ed25519
