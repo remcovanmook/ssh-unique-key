@@ -55,6 +55,44 @@ check "refuses a multi-line value" [ "$STATUS" -ne 0 ]
 check "config unchanged" cmp -s "$D/config" "$SANDBOX/config.before"
 check "pin still first: ssh-conf cannot loosen it" grep -qxE 'yes|true' <<<"$(setting root@alpha.test stricthostkeychecking)"
 
+CASE="ssh-conf --json: one result, failures included"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+jconf() { OUT=$(ssh-conf --json "$@" 2>"$SANDBOX/err" </dev/null); STATUS=$?; }
+jconf alpha.test Compression yes
+check "set: exit 0" [ "$STATUS" -eq 0 ]
+check "set: result" python3 "$J" "$OUT" 'r == {"event":"result","ok":True,"host":"alpha.test","action":"set","option":"Compression","value":"yes","changed":True}'
+check "human text on stderr" grep -q "Set 'Compression'" "$SANDBOX/err"
+jconf alpha.test
+check "show: the options as a list" python3 "$J" "$OUT" 'r["ok"] and "Compression yes" in r["options"]'
+jconf alpha.test --remove Compression
+check "remove: changed" python3 "$J" "$OUT" 'r["action"] == "remove" and r["changed"] is True'
+jconf alpha.test --remove Compression
+check "remove again: unchanged: exit status" [ "$STATUS" -eq 0 ]
+check "remove again: unchanged" python3 "$J" "$OUT" 'r["changed"] is False'
+jconf nothere.test Port 22
+check "err: exit 1" [ "$STATUS" -eq 1 ]
+check "err: ok false with the message" python3 "$J" "$OUT" 'r["ok"] is False and r["error"] == "nothere.test is not a provisioned host." and r["exit"] == 1'
+jconf ../x Port 22
+check "a validator's error (in a subshell) is the result's error" python3 "$J" "$OUT" 'r["error"] == "Invalid hostname."'
+jconf alpha.test Port abc
+check "ssh's refusal reaches the result: exit status" [ "$STATUS" -ne 0 ]
+check "ssh's refusal reaches the result" python3 "$J" "$OUT" 'r["error"].startswith("ssh rejects that")'
+OUT=$(ssh-conf alpha.test -- --json 2>/dev/null </dev/null)
+check "after --, --json is not an option" [ "${OUT:0:1}" != "{" ]
+
+CASE="json_result: fields, numbers, lists and escaping"
+jr() { ( source "$K/bin/_ssh-unique-key.inc.sh"; _JSON_CHILD=1; json_result "$@" 3>&1 ); }
+check "strings are escaped" python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"event":"result","ok":True,"s":"a \"q\" \\ b\tc"}' "$(jr true s $'a "q" \\ b\tc')"
+check "%: numbers and literals" python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"event":"result","ok":False,"n":42,"m":-3,"t":True,"z":None}' "$(jr false %n 42 %m -3 %t true %z null)"
+for v in 4-2 '' 1.5 - --1 007 1e3; do
+    check "%: '$v' is a string" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["n"] == sys.argv[2]' "$(jr true %n "$v")" "$v"
+done
+check "%: 0 is a number" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["n"] == 0' "$(jr true %n 0)"
+check "@: a list, empty lines skipped" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["l"] == ["a b", "c"]' "$(jr true @l $'a b\n\nc\n')"
+check "@: an empty list" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["l"] == []' "$(jr true @l "")"
+check "ok is true or false, nothing else" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["ok"] is False' "$(jr yes)"
+check "a control character is dropped" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["s"] == "ab"' "$(jr true s $'a\x01b')"
+
 CASE="ssh-history"
 out=$(ssh-history 2>&1 </dev/null); st=$?
 check "no command lists recent operations" [ "$st" -eq 0 ] && grep -q "conf-update" <<<"$out"

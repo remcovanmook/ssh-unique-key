@@ -87,6 +87,26 @@ check "history records both fingerprints" grep -q "\"action\":\"rehost\",\"targe
 refute "journal left" [ -e "$STORE/rehost.journal" ]
 refute "lock left" [ -e "$STORE/.rehost.lock" ]
 
+new_case "--json: the change in the result, failures included"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+jrun() { OUT=$("$ROTATE" --json "$@" 2>/dev/null </dev/null); STATUS=$?; }
+add_host a alpha.test alias.test
+OLD_KEY="$HKEY"; OLD_UUID=$(uuid_of "$HKEY")
+scan_is "$HKEY"
+jrun alpha.test
+check "unchanged: changed false: exit status" [ "$STATUS" -eq 0 ]
+check "unchanged: changed false" python3 "$J" "$OUT" 'r == {"event":"result","ok":True,"host":"alpha.test","changed":False}'
+newkey ed25519 newhk; NEWK="$SANDBOX/$N/newhk.pub"; scan_is "$NEWK"
+jrun --dry-run alpha.test
+check "dry run: the change, not made: exit status" [ "$STATUS" -eq 0 ]
+check "dry run: the change, not made" python3 "$J" "$OUT" 'r["changed"] is False and r["dry_run"] is True and r["removed"] == ["'"$(fp "$OLD_KEY")"'"] and r["added"] == ["'"$(fp "$NEWK")"'"] and r["kept"] == []'
+jrun alpha.test
+check "no --expect, no terminal: ok false: exit status" [ "$STATUS" -ne 0 ]
+check "no --expect, no terminal: ok false" python3 "$J" "$OUT" 'r["ok"] is False and "--expect" in r["error"]'
+jrun --expect "$(fp "$NEWK")" alpha.test
+check "accepted: exit 0" [ "$STATUS" -eq 0 ]
+check "accepted: old and new host, every name" python3 "$J" "$OUT" 'r["ok"] and r["changed"] and r["accepted"] == "expected" and r["old_uuid"] == "'"$OLD_UUID"'" and r["new_uuid"] == "'"$(uuid_of "$NEWK")"'" and sorted(r["names"]) == ["alias.test", "alpha.test"]'
+
 new_case "a fingerprint the server did not present is refused"
 add_host a alpha.test
 newkey ed25519 newhk; newkey ed25519 other

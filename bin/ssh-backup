@@ -22,6 +22,9 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     cat <<'EOF'
 Usage: ssh-backup [options]
@@ -38,6 +41,7 @@ Options:
   --no-encrypt            Write a PLAINTEXT archive. It contains every private
                           key you have; only for storage that is encrypted
                           already.
+  --json                  JSON lines on stdout, the result last
   -v, --verbose           Enable verbose output
   -h, --help              Show this help message
   -V, --version           Show version information
@@ -55,6 +59,7 @@ while [ "$#" -gt 0 ]; do
         --recipient) [ "$#" -ge 2 ] || usage 1; RECIPIENTS+=("$2"); shift 2 ;;
         --passphrase-file) [ "$#" -ge 2 ] || usage 1; PASSFILE="$2"; shift 2 ;;
         --no-encrypt) ENCRYPT=0; shift ;;
+        --json) shift ;;            # handled by json_wrap
         *) echo "Unknown argument $1" >&2; usage 1 ;;
     esac
 done
@@ -120,4 +125,5 @@ DONE=1
 
 info "Backup complete: $OUTPUT_FILE"
 log_event "backup" "all" "Created $([ "$ENCRYPT" -eq 1 ] && echo encrypted || echo PLAINTEXT) backup at $OUTPUT_FILE"
+json_result true file "$OUTPUT_FILE" %encrypted "$([ "$ENCRYPT" -eq 1 ] && echo true || echo false)"
 exit 0

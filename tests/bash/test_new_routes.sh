@@ -229,6 +229,27 @@ restart_P "$S/hk_P" "$S/hk_P_ec" "$S/hk_P_rsa"   # all keys again: verified as b
 out=$(ssh-new --no-connect "$ME@partial2.test" 2>&1 </dev/null); st=$?
 check "the full key set is the same host, under a new name" [ "$st" -eq 0 ] && [ "$(cd "$K/by-host/partial2.test" && pwd -P)" = "$PD" ]
 
+CASE="ssh-new --json: events, the result last, no connection"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+if [ "$PQ_EXPECTED" -eq 1 ]; then WANT=mldsa44-ed25519
+else case "$FIRST_TYPE" in ecdsa-sha2-nistp384) WANT=ecdsa-384 ;; *) WANT=ed25519 ;; esac; fi
+out=$(ssh-new --json "$ME@jump.test" 2>"$S/json.err" </dev/null); st=$?
+check "new login: exit 0" [ "$st" -eq 0 ]
+[ "$st" -eq 0 ] || tail -5 "$S/json.err" | sed 's/^/      /' >&2
+check "new login: host and key events, then the result" python3 "$J" "$out" '[e["event"] for e in ev] == ["host", "key"] and ev[0]["new"] is True and ev[1]["source"] == "generated"'
+check "new login: the result" python3 "$J" "$out" 'r["ok"] and r["user_host"] == "'"$ME"'@jump.test" and r["new_host"] is True and r["key_source"] == "generated" and r["installed"] == "copied" and r["key_type"] == "'"$WANT"'"'
+check "new login: the name is registered" [ -L "$K/by-host/jump.test" ]
+refute "new login: no session was opened" grep -q "LOGGED-IN\|Connecting" "$S/json.err"
+out=$(ssh-new --json "$ME@jump.test" 2>/dev/null </dev/null); st=$?
+check "again: existing key, already installed: exit status" [ "$st" -eq 0 ]
+check "again: existing key, already installed" python3 "$J" "$out" 'r["new_host"] is False and r["key_source"] == "existing" and r["installed"] == "present"'
+out=$(ssh-new --json "$ME@nothere.test" 2>/dev/null </dev/null); st=$?
+check "unreachable: ok false, with the error: exit status" [ "$st" -ne 0 ]
+check "unreachable: ok false, with the error" python3 "$J" "$out" 'r["ok"] is False and r["error"]'
+out=$(ssh-new --json "$ME@-jump.test" 2>/dev/null </dev/null); st=$?
+check "bad name: ok false: exit status" [ "$st" -ne 0 ]
+check "bad name: ok false" python3 "$J" "$out" 'r["error"] == "Invalid user_host."'
+
 CASE="no scan files left behind"
 refute "scan or pin temp files" ls "$K"/tmp/scan.* "$K"/tmp/pin.*
 

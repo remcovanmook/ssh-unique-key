@@ -11,6 +11,9 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     echo "Usage: ssh-new [options] <user@host>"
     echo "Options:"
@@ -19,6 +22,9 @@ usage() {
     echo "  --comment \"text\"    Display this message BEFORE connecting"
     echo "  --no-comment        Remove that message"
     echo "  --key-comment \"text\"  Set the public key comment (description)"
+    echo "  --json              JSON lines on stdout, the result last; sets up the"
+    echo "                      login and does not connect (ssh-copy-id may still"
+    echo "                      ask for a password at the terminal)"
     echo "  -v, --verbose       Enable verbose output"
     echo "  -h, --help          Show this help message"
     echo "  -V, --version       Show version information"
@@ -42,6 +48,7 @@ while [[ $# -gt 0 ]]; do
         --template) TEMPLATE_NAME="$2"; shift 2 ;;
         --legacy) LEGACY_MODE=1; export SSHUK_LEGACY=1; shift ;;
         --no-connect) NO_CONNECT=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         --comment) COMMENT_TEXT="$2"; shift 2 ;;
         --no-comment) NO_COMMENT=1; shift ;;
         --key-comment) KEY_COMMENT="$2"; shift 2 ;;
@@ -149,9 +156,10 @@ write_scan_pin "$SCAN_PIN" "$SCAN_KEYS"
 if ! check_key_auth_support "$USER_HOST_ARG" "$SCAN_PIN"; then
     warn "Host does NOT appear to support publickey authentication${SERVER_AUTH_METHODS:+ (it offers: $SERVER_AUTH_METHODS)}."
     warn "A key can only be installed once key login is enabled on the server itself."
-    read -p "Continue anyway? (y/N) " CONT
+    CONT=""
+    read -r -p "Continue anyway? (y/N) " CONT || true
     if [[ "$CONT" != "y" && "$CONT" != "Y" ]]; then
-        exit 1
+        err "$HOST_NAME does not offer key login. Nothing was changed."
     fi
 fi
 
@@ -175,6 +183,7 @@ if [ -d "$CANONICAL" ]; then
         err "SECURITY WARNING: Host keys have changed! Possible MITM. Nothing was changed."
     else
         info "Host verification passed."
+        NEW_HOST=false
         # Keys verified identical; refresh the (informational) hostname column
         # so known_host_keys can pin connections to the current target name.
         echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys"
@@ -184,12 +193,15 @@ else
     mkdir -p -m 700 "$CANONICAL"
     echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys" && chmod 644 "$CANONICAL/known_host_keys"
     log_event "create-identity" "$HOST_NAME" "UUID: $UUID"
+    NEW_HOST=true
 fi
+json_event host host "$HOST_NAME" host_uuid "$UUID" %new "$NEW_HOST"
 
 # --- User Keys ---
 USER_DIR="$CANONICAL/$USER_NAME"
 mkdir -p -m 700 "$USER_DIR"
 KEY_FILE="$USER_DIR/identity"
+KEY_SOURCE=existing
 
 if [ ! -f "$KEY_FILE" ]; then
     if [ -n "$TEMPLATE_NAME" ]; then
@@ -260,6 +272,7 @@ if [ ! -f "$KEY_FILE" ]; then
                 ln -s "../../../templates/$TEMPLATE_NAME/identity-cert.pub" "$KEY_FILE-cert.pub"
             fi
             log_event "link-key" "$USER_HOST_ARG" "Template: $TEMPLATE_NAME (OPK)"
+            KEY_SOURCE=template
             
         else
             # --- Standard Template Logic ---
@@ -292,6 +305,7 @@ if [ ! -f "$KEY_FILE" ]; then
                 ln -s "../../../templates/$TEMPLATE_NAME/id_$K_TYPE.pub" "$KEY_FILE.pub"
             fi
             log_event "link-key" "$USER_HOST_ARG" "Template: $TEMPLATE_NAME ($K_TYPE)"
+            KEY_SOURCE=template
         fi
     else
         # OpenSSH's order: ECDSA P-384 above Ed25519, when the server says it
@@ -314,8 +328,10 @@ if [ ! -f "$KEY_FILE" ]; then
         PQ_CANDIDATE=1
         chmod 600 "$KEY_FILE"
         log_event "gen-key" "$USER_HOST_ARG" "Type: $K_TYPE"
+        KEY_SOURCE=generated
     fi
 fi
+json_event key user_host "$USER_HOST_ARG" source "$KEY_SOURCE" template "$TEMPLATE_NAME"
 
 # --- Config Generation ---
 CONF="$CANONICAL/config"
@@ -372,12 +388,14 @@ copy_key() {
     trap 'echo >&2; warn "Interrupted while copying the key."; manual_copy_instructions "Then finish with: ssh-new $USER_HOST_ARG"; exit 130' INT
     if ! ssh-copy-id "$@"; then
         trap - INT
-        warn "The key could not be installed on $HOST_NAME (ssh-copy-id failed)."
         manual_copy_instructions "Then finish with: ssh-new $USER_HOST_ARG"
-        exit 1
+        err "The key could not be installed on $HOST_NAME (ssh-copy-id failed)."
     fi
     trap - INT
+    INSTALLED=copied
 }
+
+INSTALLED=not-attempted
 
 if [ "$NO_CONNECT" -eq 0 ]; then
     if [ -f "$KEY_FILE.pub" ]; then
@@ -400,6 +418,7 @@ if [ "$NO_CONNECT" -eq 0 ]; then
                 -o ConnectTimeout=10 "${PIN_OPTS[@]}" -- "$USER_HOST_ARG" true 2>&1 </dev/null || true)
             if printf '%s\n' "$PROBE" | awk -v fp="$NEW_FP" '/Server accepts key:/ { for (i = 1; i <= NF; i++) if ($i == fp) ok = 1 } END { exit !ok }'; then
                 info "Key already installed on the host."
+                INSTALLED=present
             else
                 info "Copying key..."
                 copy_key ${SSH_CFG[@]+"${SSH_CFG[@]}"} -f -i "$KEY_FILE.pub" "${PIN_OPTS[@]}" "$USER_HOST_ARG"
@@ -408,6 +427,7 @@ if [ "$NO_CONNECT" -eq 0 ]; then
     else
         if [ -f "$KEY_FILE-cert.pub" ]; then
              warn "Certificate found. Assuming server trusts CA. Skipping copy."
+             INSTALLED=certificate
         else
              warn "No public key file found. Skipping ssh-copy-id."
         fi
@@ -428,8 +448,17 @@ ln -sfn "$CANONICAL" "$HOST_DIR/$HOST_NAME"
 # its key under any name (see index_host_keys).
 index_host_keys "$CANONICAL" || warn "Could not index the host keys; this host will only be found by name."
 
+# finish — the --json result: the login as it now is.
+finish() {
+    local family=""
+    if [ -f "$KEY_FILE.pub" ] && key_info "$KEY_FILE.pub"; then family="$KI_FAMILY"; fi
+    json_result true user_host "$USER_HOST_ARG" host_uuid "$UUID" %new_host "$NEW_HOST" \
+        key_source "$KEY_SOURCE" key_type "$family" template "$TEMPLATE_NAME" installed "$INSTALLED"
+}
+
 if [ "$NO_CONNECT" -eq 1 ]; then
     info "Setup complete. Connection skipped (--no-connect)."
+    finish
     exit 0
 fi
 
@@ -442,6 +471,12 @@ if [ "$PQ_CANDIDATE" -eq 1 ] && [ ! -L "$KEY_FILE" ] && pq_upgrade_available; th
     info "$HOST_NAME accepts the post-quantum hybrid key type (mldsa44-ed25519); moving to it..."
     "$SCRIPT_DIR/ssh-user-rotate" --upgrade "$USER_HOST_ARG" </dev/null ||
         warn "Kept the $K_TYPE key; ssh-user-rotate --upgrade $USER_HOST_ARG can try again later."
+fi
+
+if [ "$JSON" -eq 1 ]; then
+    info "Setup complete. Log in with: ssh $USER_HOST_ARG"
+    finish
+    exit 0
 fi
 
 info "Connecting..."

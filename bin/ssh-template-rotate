@@ -42,6 +42,9 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     cat <<'EOF'
 Usage: ssh-template-rotate [options] <template>
@@ -53,6 +56,8 @@ the new one; if any server fails, nothing changes.
 Options:
   --dry-run       List the logins that would be rotated; change nothing
   --yes           Do not ask for confirmation
+  --json          JSON lines on stdout: an event per login and step,
+                  the result last
   -v, --verbose   Enable verbose output
   -h, --help      Show this help message
   -V, --version   Show version information
@@ -68,6 +73,7 @@ while [ "$#" -gt 0 ]; do
         -v|--verbose) VERBOSE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         -*) echo "Unknown option $1" >&2; usage 1 ;;
         *) POSITIONAL+=("$1"); shift ;;
     esac
@@ -128,9 +134,22 @@ echo "Template $NAME: ${#LOGINS[@]} linked login(s)" >&2
 for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
     IFS=$'\t' read -r d u kf name <<< "$l"
     printf '  %-40s %s\n' "$u@${name:-(no name: host ${d##*/})}" "${kf#id_}" >&2
+    json_event login user "$u" host "$name" host_uuid "${d##*/}" key "$kf"
     [ -n "$name" ] || err "A linked host has no name to connect to; give it one (ssh-new) or remove the login (ssh-del). Nothing was changed."
 done
-if [ "$DRY_RUN" -eq 1 ]; then info "Dry run: nothing changed."; exit 0; fi
+# login_list -> the logins as user@host, one per line.
+login_list() {
+    local l d u kf name
+    for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
+        IFS=$'\t' read -r d u kf name <<< "$l"
+        printf '%s@%s\n' "$u" "$name"
+    done
+}
+if [ "$DRY_RUN" -eq 1 ]; then
+    info "Dry run: nothing changed."
+    json_result true template "$NAME" %dry_run true @logins "$(login_list)" @keys "$(printf '%s\n' "${KEYS[@]}")"
+    exit 0
+fi
 
 ssh_config_args
 # sshc [-v] HOSTDIR KEYFILE TARGET REMOTE-COMMAND… — one key, pinned,
@@ -186,7 +205,7 @@ if [ -z "$PHASE" ]; then
     if [ "$ASSUME_YES" -eq 0 ]; then
         [ -t 0 ] || err "Confirmation needed: run it at a terminal, or pass --yes. Nothing was changed."
         read -r -p "Rotate the keys of $NAME on these servers? (y/N) " a
-        [ "$a" = "y" ] || [ "$a" = "Y" ] || { info "Nothing changed."; exit 1; }
+        [ "$a" = "y" ] || [ "$a" = "Y" ] || err "Nothing changed."
     fi
     # --- 1. New keys ---------------------------------------------------------------
     mkdir -m 700 "$NEXT" || err "Cannot create $NEXT."
@@ -208,9 +227,16 @@ if [ -z "$PHASE" ]; then
         IFS=$'\t' read -r d u kf name <<< "$l"
         info "Installing the new key on $u@$name..."
         if ! sshc "$d" "$T/$kf" "$u@$name" "exec sh -c '$REMOTE_ADD'" < "$NEXT/$kf.pub" >/dev/null 2>&1; then
-            FAILED="$FAILED $u@$name(could not log in with the current key)"; continue
+            FAILED="$FAILED $u@$name(could not log in with the current key)"
+            json_event install-failed user "$u" host "$name" reason "could not log in with the current key"
+            continue
         fi
-        accepts "$d" "$NEXT/$kf" "$u@$name" </dev/null || FAILED="$FAILED $u@$name(new key not accepted)"
+        if accepts "$d" "$NEXT/$kf" "$u@$name" </dev/null; then
+            json_event installed user "$u" host "$name"
+        else
+            FAILED="$FAILED $u@$name(new key not accepted)"
+            json_event install-failed user "$u" host "$name" reason "new key not accepted"
+        fi
     done
     if [ -n "$FAILED" ]; then
         warn "Not every server took the new key:$FAILED"
@@ -231,7 +257,10 @@ for l in ${LOGINS[@]+"${LOGINS[@]}"}; do
     if ! printf '%s\n%s\n' "$(blob "$NEXT/old/$kf.pub")" "$(blob "$newkey.pub")" |
         sshc "$d" "$newkey" "$u@$name" "exec sh -c '$REMOTE_REMOVE'" >/dev/null 2>&1; then
         PARTIAL="$PARTIAL $u@$name"
+        json_event old-key-kept user "$u" host "$name"
         warn "The old key is still authorized on $u@$name; remove it by hand: $(ssh-keygen -l -f "$NEXT/old/$kf.pub" | awk '{print $2}')"
+    else
+        json_event old-key-removed user "$u" host "$name"
     fi
 done
 for kf in "${KEYS[@]}"; do
@@ -245,6 +274,9 @@ log_event "template-rotate" "$NAME" "${#LOGINS[@]} login(s); keys: ${KEYS[*]}${P
 info "Rotated $NAME: ${#LOGINS[@]} login(s) now use the new key."
 if [ -n "$PARTIAL" ]; then
     warn "The old key could not be removed from:$PARTIAL"
+    json_result false template "$NAME" @logins "$(login_list)" @keys "$(printf '%s\n' "${KEYS[@]}")" \
+        @partial "$(printf '%s\n' $PARTIAL)" error "The old key could not be removed from:$PARTIAL" %exit 3
     exit 3
 fi
+json_result true template "$NAME" @logins "$(login_list)" @keys "$(printf '%s\n' "${KEYS[@]}")"
 exit 0
