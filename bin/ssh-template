@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
         -v|--verbose) VERBOSE=1; shift ;;
         --json) JSON=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
-        -*) err "Unknown option $1"; usage ;;
+        -*) err "Unknown option $1" ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
 done
@@ -97,7 +97,7 @@ case "$COMMAND" in
     create)
         if [ -z "$TEMPLATE_NAME" ]; then err "Name required."; fi
         if [ -d "$TEMPLATE_PATH" ]; then err "Template '$TEMPLATE_NAME' exists."; fi
-        mkdir -p -m 700 "$TEMPLATE_PATH" || err "Cannot create $TEMPLATE_PATH."
+        mkdir_private "$TEMPLATE_PATH" || err "Cannot create $TEMPLATE_PATH."
         { touch "$TEMPLATE_PATH/config" && chmod 600 "$TEMPLATE_PATH/config"; } ||
             { rm -rf "$TEMPLATE_PATH"; err "Cannot create $TEMPLATE_PATH/config."; }
         echo "Created template: $TEMPLATE_NAME"
@@ -122,7 +122,7 @@ case "$COMMAND" in
            chmod 600 "$GEN"/id_ed25519 "$GEN"/id_ecdsa "$GEN"/id_rsa &&
            chmod 644 "$GEN"/id_*.pub; then
             for k in id_ed25519 id_ecdsa id_rsa; do
-                mv "$GEN/$k.pub" "$TEMPLATE_PATH/$k.pub" && mv "$GEN/$k" "$TEMPLATE_PATH/$k" ||
+                { mv "$GEN/$k.pub" "$TEMPLATE_PATH/$k.pub" && mv "$GEN/$k" "$TEMPLATE_PATH/$k"; } ||
                     { rm -rf "$GEN"; err "Could not move the new keys into place."; }
             done
             rm -rf "$GEN"

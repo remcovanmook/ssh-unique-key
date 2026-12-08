@@ -9,10 +9,11 @@ import sys
 import threading
 import webbrowser
 
-if sys.version_info < (3, 10):
+# ruff assumes 3.10; this guard is what tells someone on an older Python.
+if sys.version_info < (3, 10):  # noqa: UP036
     sys.exit("ssh-ui requires Python 3.10 or newer")
 
-from ssh_ui import HOST, auth, server  # noqa: E402
+from ssh_ui import HOST, auth, server
 
 
 def main():

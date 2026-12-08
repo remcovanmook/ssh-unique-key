@@ -3,6 +3,7 @@
 # tests/python/test_validators_corpus.py runs the same rows against Python.
 set -u
 REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+# shellcheck disable=SC2329  # called by the sourced validators
 err() { return 1; }                       # validate_* call err; not used here
 # shellcheck source=../../bin/_validators.inc.sh
 source "$REPO_ROOT/bin/_validators.inc.sh"

@@ -32,7 +32,7 @@ K="$HOME/.ssh/unique_keys"
 "$REPO_ROOT/install.sh" >/dev/null 2>&1 || { echo "  FAIL install"; exit 1; }
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh-keygen -q -t ed25519 -N "" -f "$S/hk"
-REMOTE="$S/remote"; mkdir -p -m 700 "$REMOTE/.ssh"; AK="$REMOTE/.ssh/authorized_keys"
+REMOTE="$S/remote"; (umask 077 && mkdir -p "$REMOTE/.ssh"); AK="$REMOTE/.ssh/authorized_keys"
 ssh-keygen -q -t ed25519 -N "" -C someone-else -f "$S/other"
 start() {
     for extra in "PerSourcePenalties no" ""; do
@@ -65,7 +65,7 @@ EOF
 # A provisioned host with two logins, both authorized on the server, plus an
 # unrelated key that must survive.
 D="$K/host-uuid/$(sha "$(blob "$S/hk.pub")")"
-mkdir -p -m 700 "$D/$ME" "$D/second"
+(umask 077 && mkdir -p "$D/$ME" "$D/second")
 echo "alpha.test $(blob "$S/hk.pub")" > "$D/known_host_keys"; : > "$D/config"
 ssh-keygen -q -t ed25519 -N "" -C "$ME@alpha.test" -f "$D/$ME/identity"
 ssh-keygen -q -t ed25519 -N "" -C second -f "$D/second/identity"

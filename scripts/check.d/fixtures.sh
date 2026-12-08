@@ -3,7 +3,7 @@
 # build.sh) and require ssh-doctor to find nothing wrong with it: the current
 # layout, every link inside the store, keys private, pins current.
 set -u
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 rc=0
 for state in clean provisioned rotated template deleted; do

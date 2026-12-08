@@ -69,7 +69,7 @@ done
 [ -f "$INPUT_FILE" ] && [ -r "$INPUT_FILE" ] || err "Cannot read $INPUT_FILE."
 if [ -n "$PASSFILE" ] && [ ! -r "$PASSFILE" ]; then err "Cannot read $PASSFILE."; fi
 
-mkdir -p -m 700 "$(dirname "$BASE_DIR")" || err "Cannot create $(dirname "$BASE_DIR")."
+mkdir_private "$(dirname "$BASE_DIR")" || err "Cannot create $(dirname "$BASE_DIR")."
 # Staging next to the store: same file system, so the final swap is a rename.
 STAGE=$(mktemp -d "$(dirname "$BASE_DIR")/.sshuk-restore.XXXXXX") || err "Cannot create a staging directory."
 trap 'rm -rf "$STAGE"' EXIT
@@ -105,7 +105,7 @@ while IFS= read -r line; do
     esac
     case "$line" in *" link to "*) reject "it contains a hard link" ;; esac
 done <<< "$LONG"
-printf '%s\n' "$NAMES" | grep -qE '^unique_keys/host-uuid/?$|^unique_keys/host-uuid/' ||
+grep -qE '^unique_keys/host-uuid/?$|^unique_keys/host-uuid/' <<< "$NAMES" ||
     reject "it does not look like an ssh-unique-key backup (no host-uuid/)"
 
 # --- Confirm ------------------------------------------------------------------------
@@ -199,7 +199,7 @@ find "$BASE_DIR" -type f \( -name identity -o -name 'id_*' -o -name config -o -n
 find "$BASE_DIR" -type f \( -name '*.pub' -o -name known_host_keys \) -exec chmod 644 {} +
 # A backup from an older version (schema 1) is brought up to date.
 migrate_store || warn "Could not upgrade the restored store's layout; run ./install.sh."
-mkdir -p -m 700 "$KEY_DIR"
+mkdir_private "$KEY_DIR"
 N_PINNED=0
 for d in "$UUID_DIR"/*/; do
     d=${d%/}
@@ -217,7 +217,7 @@ log_event "restore" "all" "Restored $N_PINNED host(s) from $INPUT_FILE"
 info "Restored $N_PINNED host(s) from $INPUT_FILE."
 [ -n "$ASIDE" ] && info "The previous store is kept at $ASIDE."
 if [ ! -f "$HOME/.ssh/config" ] || ! grep -qxF "# --- SSH-UNIQUE-KEY START ---" "$HOME/.ssh/config"; then
-    warn "~/.ssh/config has no ssh-unique-key block: run ./install.sh so ssh uses the restored keys."
+    warn "$HOME/.ssh/config has no ssh-unique-key block: run ./install.sh so ssh uses the restored keys."
 fi
 info "Check the result with: ssh-doctor"
 json_result true file "$INPUT_FILE" %hosts "$N_PINNED" previous "$ASIDE"

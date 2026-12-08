@@ -19,6 +19,7 @@ for c in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /opt/homebrew/sbin/sshd
 done
 [ -n "$SSHD" ] || { echo "  [SKIP] no sshd binary found"; exit 0; }
 S=$(mktemp -d /tmp/sshuk-r.XXXXXX)
+# shellcheck disable=SC2154  # p is the trap's own loop variable
 trap 'for p in "$S"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done; rm -rf "$S"' EXIT
 unset SSH_AUTH_SOCK
 
@@ -39,7 +40,7 @@ free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",
 start_sshd() { # NAME — accepts the user's ordinary key (as a fresh server would accept a password)
     local n="$1" port extra; port=$(free_port)
     ssh-keygen -q -t ed25519 -N "" -f "$S/hk_$n"
-    mkdir -p -m 700 "$S/remote_$n/.ssh"
+    (umask 077 && mkdir -p "$S/remote_$n/.ssh")
     cp "$HOME/.ssh/id_ed25519.pub" "$S/remote_$n/.ssh/authorized_keys"; chmod 600 "$S/remote_$n/.ssh/authorized_keys"
     ln -s "$S/remote_$n/.ssh/authorized_keys" "$S/auth_$n"
     for extra in "PerSourcePenalties no" ""; do
@@ -130,7 +131,7 @@ newstore() { # NAME -> the host directory ssh-new created for NAME
 }
 
 for pair in "direct.test D" "target.test T"; do
-    set -- $pair; NAME=$1; SRV=$2
+    read -r NAME SRV <<< "$pair"
     CASE="ssh-new $NAME"
     out=$(ssh-new "$ME@$NAME" 2>&1 </dev/null); st=$?
     check "exit 0" [ "$st" -eq 0 ]
@@ -178,6 +179,7 @@ check "exit non-zero" [ "$st" -ne 0 ]
 check "says the key was not installed" grep -q "could not be installed" <<<"$out"
 cmdline=$(grep -E "^    mkdir -p ~/.ssh && " <<<"$out")
 check "prints the command to run on the server" [ -n "$cmdline" ]
+# shellcheck disable=SC2012  # newest first; host directories are named by UUID
 NEWEST=$(ls -td "$K"/host-uuid/*/ | head -1)       # the host ssh-new just created
 check "with the new public key in it" grep -qF "$(awk '{print $1" "$2}' "$NEWEST/$ME/identity.pub")" <<<"$cmdline"
 check "says how to finish" grep -qF "Then finish with: ssh-new $ME@manual.test" <<<"$out"
@@ -194,8 +196,10 @@ check "plain ssh logs in" grep -q '^LOGGED-IN' <<<"$out"
 
 CASE="ssh-new --comment / --no-comment"
 DD=$(cd "$K/by-host/direct.test" && pwd -P)
+# shellcheck disable=SC2016  # the $(...) must reach the command unexpanded
 out=$(ssh-new --no-connect --comment 'Prod box: "be careful" $(nothing) #' "$ME@direct.test" 2>&1 </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
+# shellcheck disable=SC2016  # the $(...) must reach the command unexpanded
 check "notice stored as text" grep -qxF 'Note: Prod box: "be careful" $(nothing) #' "$DD/notice.txt"
 err=$(ssh -F "$HOME/.ssh/config" -G "$ME@direct.test" 2>&1 >/dev/null </dev/null)
 check "ssh shows it, once" [ "$(grep -cF 'Note: Prod box: "be careful"' <<<"$err")" -eq 1 ]
@@ -213,13 +217,13 @@ check "provisioned with all three keys" [ "$(grep -c . "$K/by-host/partial.test/
 PD=$(cd "$K/by-host/partial.test" && pwd -P)
 check "its UUID is that of the ed25519 key" [ "$(basename "$PD")" = "$(printf '%s' "$(awk '{print $1" "$2}' "$S/hk_P.pub")" | shasum -a 256 | awk '{print $1}')" ]
 restart_P "$S/hk_P_rsa"                          # now only the RSA key answers
-hosts_before=$(ls "$K/host-uuid" | sort); kh_before=$(cat "$PD/known_host_keys")
+hosts_before=$(printf '%s\n' "$K"/host-uuid/*); kh_before=$(cat "$PD/known_host_keys")
 for name in partial.test partial2.test; do
     out=$(ssh-new --no-connect "$ME@$name" 2>&1 </dev/null); st=$?
     check "$name: refused" [ "$st" -ne 0 ]
     check "$name: says the keys changed" grep -q "Host keys have changed" <<<"$out"
 done
-check "no new host directory" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
+check "no new host directory" [ "$(printf '%s\n' "$K"/host-uuid/*)" = "$hosts_before" ]
 check "stored keys untouched" [ "$(cat "$PD/known_host_keys")" = "$kh_before" ]
 # The connect helper may register the second name when the server shows a
 # stored key (it then pins that name to the host's FULL key set): it must

@@ -5,7 +5,6 @@ import unittest
 import _path  # noqa: F401
 from ssh_ui import validators as v
 
-
 CASES = [
     # (function, input, should_accept)
     (v.validate_user_host, "root@192.168.1.10", True),

@@ -15,9 +15,9 @@ from .validators import validate_term_id
 
 SECURITY_HEADERS = [
     ("Content-Security-Policy",
-     "default-src 'self'; script-src 'self'; style-src 'self'; "
-     "img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; "
-     "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"),
+     ("default-src 'self'; script-src 'self'; style-src 'self'; "
+      "img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; "
+      "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),

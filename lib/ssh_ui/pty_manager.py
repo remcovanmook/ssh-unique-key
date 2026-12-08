@@ -10,8 +10,8 @@ import pty
 import select
 import struct
 import sys
-import threading
 import termios
+import threading
 
 GRACE_SECONDS = 15
 

@@ -10,8 +10,7 @@ import json
 import os
 import re
 
-from . import HOST_DIR, LOG_FILE, TEMPLATE_DIR, UUID_DIR
-from . import identity_scan, validators
+from . import HOST_DIR, LOG_FILE, TEMPLATE_DIR, UUID_DIR, identity_scan, validators
 from .subprocess_runner import run_cli
 
 # The colour codes err()/warn()/info() add; stripped from text shown in the UI.

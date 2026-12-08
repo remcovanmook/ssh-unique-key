@@ -336,7 +336,9 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
 
 ## 7. Control flow per operation
 
-Every command runs with `set -u` and without `set -e`. Each step that must stop the command checks its own status (`… || err "…"`). `set -e` was dropped because it does not stop on a failure inside an `&&` list (`cat new > config && chmod 600 config`), a condition or a `$(…)`. Those were exactly the places where a failed write went unnoticed. Loops that must report a failure read from a redirect (`while read …; done < <(…)`), not a pipe, so their status reaches the caller. File copies go through a loop that checks each `cp`, not `find -exec … \;`, which returns 0 even when a copy fails.
+Every command runs with `set -u` and without `set -e`. Each step that must stop the command checks its own status (`… || err "…"`). `set -e` was dropped because it does not stop on a failure inside an `&&` list (`cat new > config && chmod 600 config`), a condition or a `$(…)`. Those were exactly the places where a failed write went unnoticed. Loops that must report a failure read from a redirect (`while read …; done < <(…)`), not a pipe, so their status reaches the caller. File copies go through a loop that checks each `cp`, not `find -exec … \;`, which returns 0 even when a copy fails. Private directories are made with `mkdir_private` (`mkdir -p` under `umask 077`), so every directory it creates is 700; `mkdir -p -m 700 a/b` gives that mode to `b` only.
+
+The scripts are lint-clean at shellcheck's default severity (`-x`, so sourced files are followed) and at ruff's default rules. No rule is excluded in configuration. A finding that is deliberate is disabled on its own line, with the reason beside it.
 
 ### `ssh-new user@host`
 

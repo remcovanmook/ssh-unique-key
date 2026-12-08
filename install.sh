@@ -42,6 +42,9 @@ done
 msg() { echo -e "\033[0;32m[+]\033[0m $*"; }
 warn() { echo -e "\033[0;33m[!]\033[0m $*"; }
 err() { echo -e "\033[0;31m[X]\033[0m $*" >&2; exit 1; }
+# mkdir -p, with every directory it creates private (700). `mkdir -p -m 700
+# a/b` would give that mode to b only.
+mkdir_private() { (umask 077 && mkdir -p -- "$@"); }
 
 BLOCK_START="# --- SSH-UNIQUE-KEY START ---"
 BLOCK_END="# --- SSH-UNIQUE-KEY END ---"
@@ -152,7 +155,7 @@ refresh_host_state() {
             1) msg "Upgraded the key store to schema $SSHK_SCHEMA (history.log -> history.jsonl)." ;;
         esac
         rm -rf "$KEY_DIR" "$BASE_DIR/conn" || err "Cannot clear $KEY_DIR."
-        mkdir -p -m 700 "$KEY_DIR" || err "Cannot create $KEY_DIR."
+        mkdir_private "$KEY_DIR" || err "Cannot create $KEY_DIR."
         count=0
         stray=0
         notices=0
@@ -196,13 +199,14 @@ warn_shared_identities() {
             shared_identity_files "$CONFIG_FILE" "$(basename "$user")@$name")
         if [ -n "$extra" ]; then
             warn "Your ssh config also lists these keys for every host:"
-            echo "$extra" | sed 's/^/      /'
+            printf '%s\n' "$extra" | sed 's/^/      /'
             warn "A provisioned host can be shown them if its own key is refused."
             if [ "$BLOCK_MODE" == "full-tag" ]; then
                 # Pinned names carry the tag, so lines under this Match skip
                 # them. Ordinary hosts still get the keys: the helper reads
                 # the same lines when it decides what plain ssh would use.
                 warn "To keep them for ordinary hosts only, move those IdentityFile lines under:"
+                # shellcheck disable=SC2031  # the subshells only source the include, which sets the same value
                 echo "      Match !tagged ${PINNED_TAG}"
             else
                 warn "OpenSSH 9.4 or newer can keep them away from provisioned hosts (Match !tagged)."
@@ -232,12 +236,12 @@ remove_config_block() {
 
 setup_config() {
     msg "Ensuring directory structure..."
-    mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d} ||
+    mkdir_private "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d} ||
         err "Cannot create the key store in $KEYS_DIR."
     refresh_host_state || exit 1
 
     msg "Setting up SSH config..."
-    { mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"; } || err "Cannot create $CONFIG_FILE."
+    { mkdir_private "${HOME}/.ssh" && touch "$CONFIG_FILE"; } || err "Cannot create $CONFIG_FILE."
 
     local has_start=0 has_end=0 current tmp backup
     if grep -qxF -- "$BLOCK_START" "$CONFIG_FILE"; then has_start=1; fi
@@ -322,12 +326,12 @@ do_install() {
     verify_config_block
     
     msg "Installing scripts to stable location $INSTALL_LIB..."
-    # `mkdir -p -m 700 a/b` gives 700 to b only, so the store itself is made
+    # mkdir_private does not change a directory that exists, so the store is made
     # (and, for stores created by earlier versions, corrected) explicitly.
     # tmp/ holds short-lived working files.
     { mkdir -p "$KEYS_DIR" && chmod 700 "$KEYS_DIR"; } || err "Cannot create $KEYS_DIR."
     if [ -d "$KEYS_DIR/tmp" ]; then chmod 700 "$KEYS_DIR/tmp" || err "Cannot make $KEYS_DIR/tmp private."; fi
-    mkdir -p -m 700 "$INSTALL_LIB" || err "Cannot create $INSTALL_LIB."
+    mkdir_private "$INSTALL_LIB" || err "Cannot create $INSTALL_LIB."
     # Copy from repo source to stable lib dir: files only (no directories,
     # no pycache), and not dot files.
     copy_files "$INSTALL_LIB" "$SOURCE_DIR"/* ||
@@ -412,6 +416,7 @@ after_install() {
         *":$TARGET_DIR:"*|*":$TARGET_DIR/:"*) ;;
         *)
             shell_name=$(basename "${SHELL:-sh}")
+            # shellcheck disable=SC2088  # shown to the user, never expanded
             case "$shell_name" in
                 zsh)  rc_file="~/.zshrc" ;;
                 bash) if [ "$(uname -s)" = "Darwin" ]; then rc_file="~/.bash_profile"; else rc_file="~/.bashrc"; fi ;;

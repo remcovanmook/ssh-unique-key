@@ -12,6 +12,7 @@ for c in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /opt/homebrew/sbin/sshd
 done
 [ -n "$SSHD" ] || { echo "  [SKIP] no sshd binary found"; exit 0; }
 S=$(mktemp -d /tmp/sshuk-t.XXXXXX)
+# shellcheck disable=SC2154  # p is the trap's own loop variable
 trap 'for p in "$S"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done; rm -rf "$S"' EXIT
 unset SSH_AUTH_SOCK
 
@@ -27,7 +28,7 @@ export HOME="$S/home"; mkdir -p "$HOME/.ssh"; chmod 700 "$HOME/.ssh"
 export PATH="$HOME/bin:$REAL_PATH"
 K="$HOME/.ssh/unique_keys"
 "$REPO_ROOT/install.sh" >/dev/null 2>&1 || { echo "  FAIL install"; exit 1; }
-TPL="$K/templates/work"; mkdir -p -m 700 "$TPL"
+TPL="$K/templates/work"; (umask 077 && mkdir -p "$TPL")
 ssh-keygen -q -t ed25519 -N "" -C work -f "$TPL/id_ed25519"
 ssh-keygen -q -t ed25519 -N "" -C someone-else -f "$S/other"
 GUARD_KEY="$S/guard"; ssh-keygen -q -t ed25519 -N "" -f "$GUARD_KEY"
@@ -37,7 +38,7 @@ start() { # NAME — a server whose authorized_keys holds the template key, an u
     [ -n "$(eval "echo \${PORT_$n:-}")" ] || eval "PORT_$n=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
     port=$(eval "echo \$PORT_$n")
     [ -f "$S/hk_$n" ] || ssh-keygen -q -t ed25519 -N "" -f "$S/hk_$n"
-    mkdir -p -m 700 "$S/remote_$n/.ssh"
+    (umask 077 && mkdir -p "$S/remote_$n/.ssh")
     for extra in "PerSourcePenalties no" ""; do
         cat > "$S/sshd_$n.conf" <<EOF
 Port $port
@@ -66,7 +67,7 @@ reset_server() { # NAME — authorized_keys back to: template key, unrelated key
 provision() { # NAME HOSTNAME — a provisioned host whose login for $ME links to the template
     local n="$1" h="$2" d
     d="$K/host-uuid/$(sha "$(blob "$S/hk_$n.pub")")"
-    mkdir -p -m 700 "$d/$ME"
+    (umask 077 && mkdir -p "$d/$ME")
     echo "$h $(blob "$S/hk_$n.pub")" > "$d/known_host_keys"; : > "$d/config"
     ln -s "../../../templates/work/id_ed25519" "$d/$ME/identity"
     ln -s "../../../templates/work/id_ed25519.pub" "$d/$ME/identity.pub"
@@ -94,9 +95,11 @@ for n in A B; do
 done
 provision A a.test; provision B b.test
 
+# shellcheck disable=SC2329  # called through check/refute
 logs_in() { # HOSTNAME — a plain ssh with the store's config logs in
     ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=5 "$ME@$1" 'echo LOGGED-IN' 2>/dev/null </dev/null | grep -q '^LOGGED-IN'
 }
+# shellcheck disable=SC2329  # called through check/refute
 has() { grep -qF "$(blob "$2")" "$S/remote_$1/.ssh/authorized_keys"; }
 rot() { OUT=$(ssh-template-rotate "$@" 2>&1 </dev/null); STATUS=$?; }
 
@@ -191,11 +194,11 @@ start B
 check "b.test logs in again" logs_in b.test
 
 CASE="templates that cannot be rotated this way, hostile names"
-mkdir -p -m 700 "$K/templates/opkt"; echo opk > "$K/templates/opkt/.type"
+(umask 077 && mkdir -p "$K/templates/opkt"); echo opk > "$K/templates/opkt/.type"
 rot --yes opkt
 check "OpenPubKey refused" [ "$STATUS" -ne 0 ]
 check "OpenPubKey refused" grep -q "OpenPubKey" <<<"$OUT"
-mkdir -p -m 700 "$K/templates/hw"; : > "$K/templates/hw/id_ed25519_sk"; : > "$K/templates/hw/id_ed25519_sk.pub"
+(umask 077 && mkdir -p "$K/templates/hw"); : > "$K/templates/hw/id_ed25519_sk"; : > "$K/templates/hw/id_ed25519_sk.pub"
 rot --yes hw
 check "hardware refused" [ "$STATUS" -ne 0 ]
 check "hardware refused" grep -q "hardware" <<<"$OUT"

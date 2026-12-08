@@ -116,6 +116,7 @@ LOCK="$BASE_DIR/.rehost.lock"
 
 # --- One host-key change at a time ----------------------------------------
 LOCK_HELD=0
+# shellcheck disable=SC2329  # called by the EXIT trap below
 release_lock() { [ "$LOCK_HELD" -eq 1 ] && rm -rf "$LOCK"; }
 trap release_lock EXIT
 acquire_lock() {
@@ -398,7 +399,7 @@ fi
 # --- Apply --------------------------------------------------------------------
 printf '%s\n' "$SCAN" | awk -v n="$NAME" '{print n" "$0}' > "$OLD_DIR/known_host_keys.next" ||
     err "Could not write the new host keys. Nothing changed."
-printf '%s %s\n' "$OLD" "$NEW" > "$JOURNAL.tmp" && mv -f "$JOURNAL.tmp" "$JOURNAL" ||
+{ printf '%s %s\n' "$OLD" "$NEW" > "$JOURNAL.tmp" && mv -f "$JOURNAL.tmp" "$JOURNAL"; } ||
     { rm -f "$OLD_DIR/known_host_keys.next"; err "Could not write $JOURNAL. Nothing changed."; }
 if ! complete_rehost "$OLD" "$NEW"; then
     err "The change is incomplete; $JOURNAL is kept. Run ssh-host-rotate $NAME again to finish it."

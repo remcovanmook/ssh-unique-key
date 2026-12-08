@@ -43,7 +43,7 @@ class HandshakeTest(unittest.TestCase):
 
 class FrameTest(unittest.TestCase):
     def test_text_roundtrip(self):
-        sock = FakeSocket(client_frame(ws.OP_TEXT, "héllo".encode("utf-8")))
+        sock = FakeSocket(client_frame(ws.OP_TEXT, "héllo".encode()))
         self.assertEqual(ws.WebSocket(sock).recv_text(), "héllo")
 
     def test_large_text_extended_length(self):

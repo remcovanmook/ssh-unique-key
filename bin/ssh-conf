@@ -67,7 +67,7 @@ fi
 # An ssh_config keyword: letters and digits only. Matched case-insensitively
 # (as ssh does), compared as a word, never used as a pattern.
 [[ "$OPTION" =~ ^[A-Za-z][A-Za-z0-9]*$ ]] || err "Not an ssh option name: $OPTION"
-case "$(printf '%s' "$OPTION" | tr 'A-Z' 'a-z')" in
+case "$(printf '%s' "$OPTION" | LC_ALL=C tr '[:upper:]' '[:lower:]')" in
     host|match|include)
         err "$OPTION would change which lines apply; edit $CONFIG_FILE by hand if you need it." ;;
 esac
@@ -75,7 +75,7 @@ esac
 TMP=$(mktemp "$CONFIG_FILE.XXXXXX") || err "Cannot create a temporary file."
 trap 'rm -f "$TMP"' EXIT
 # Every existing line except those setting OPTION.
-awk -v o="$(printf '%s' "$OPTION" | tr 'A-Z' 'a-z')" '
+awk -v o="$(printf '%s' "$OPTION" | LC_ALL=C tr '[:upper:]' '[:lower:]')" '
     { k = $1; sub(/=.*/, "", k) }
     tolower(k) != o { print }
 ' "$CONFIG_FILE" > "$TMP" || err "Cannot read $CONFIG_FILE."
@@ -103,7 +103,7 @@ if ! perr=$(ssh -F "$CHECK" -G sshuk-conf-check 2>&1 >/dev/null </dev/null); the
     err "ssh rejects that: $(printf '%s\n' "$perr" | head -1). Nothing was changed."
 fi
 rm -f "$CHECK"
-chmod 600 "$TMP" && mv -f "$TMP" "$CONFIG_FILE" || err "Could not write $CONFIG_FILE."
+{ chmod 600 "$TMP" && mv -f "$TMP" "$CONFIG_FILE"; } || err "Could not write $CONFIG_FILE."
 trap - EXIT
 echo "$MSG"
 log_event "$ACTION" "$HOST_NAME" "$DETAILS"

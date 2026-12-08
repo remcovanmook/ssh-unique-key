@@ -429,6 +429,8 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ### Exit gate (Phase 5)
 
+> **Status: MET (2026-12-08).** `scripts/check lint` runs `shellcheck -x` on every `bin/*`, `install.sh`, `scripts/` and `tests/bash/` script at default severity. It also runs `ruff check` with its default rules on `lib/` and `tests/python/`. No rule is excluded in `.shellcheckrc` or ruff configuration; each deliberate finding is disabled on its own line with its reason. Real problems the full run found and fixed: `mkdir -p -m 700` left the parent directories it created at the umask's mode (now `mkdir_private`); `rm -rf "$CONN/$1"` had no guard against an empty variable; `ssh-restore` piped into `grep -q`, which can fail the pipeline under `pipefail`; and `ssh-template-rotate` word-split a list without quoting. The suite covers every listed operation, `--json` included.
+
 - `shellcheck` clean on every `bin/*` and `install.sh` with no excluded rules.
 - `bats` suite (`tests/bash/`) covers: provision, re-provision (idempotence), delete, rotate, template rotate, backup+restore round trip, `--json` output well-formed.
 

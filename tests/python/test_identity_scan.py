@@ -6,7 +6,6 @@ import unittest
 import _path  # noqa: F401
 from ssh_ui import identity_scan
 
-
 UUID_A = "a" * 64
 
 
@@ -72,7 +71,7 @@ class IdentityScanTest(unittest.TestCase):
         os.symlink("../../../templates/work/id_ed25519",
                    os.path.join(user_dir, "identity"))
         ident = identity_scan.get_identities()[0]
-        svc = [u for u in ident["users"] if u["name"] == "svc"][0]
+        svc = next(u for u in ident["users"] if u["name"] == "svc")
         self.assertTrue(svc["is_template"])
         self.assertEqual(svc["template_name"], "work")
 
@@ -100,7 +99,7 @@ class KeyStrengthTest(unittest.TestCase):
 
     def test_post_quantum_hybrid(self):
         import subprocess
-        q = subprocess.run(["ssh", "-Q", "key"], capture_output=True, text=True).stdout.split()
+        q = subprocess.run(["ssh", "-Q", "key"], check=False, capture_output=True, text=True).stdout.split()
         if "ssh-mldsa44-ed25519" not in q:
             self.skipTest("this OpenSSH has no ssh-mldsa44-ed25519")
         self.assertEqual(self._key("-t", "mldsa44-ed25519"), (50, "post-quantum"))

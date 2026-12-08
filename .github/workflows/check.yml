@@ -12,10 +12,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Lint versions are pinned so CI and a local run report the same
+      # findings (Ubuntu's shellcheck lags, and new ruff releases add rules).
+      # The shellcheck archive is checked against a pinned sha256.
       - name: Install optional tools
+        env:
+          SHELLCHECK_VERSION: v0.12.0
+          SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+          RUFF_VERSION: 0.17.6
         run: |
           sudo apt-get update
-          sudo apt-get install -y shellcheck bats
-          pipx install ruff
+          sudo apt-get install -y bats
+          f="shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+          curl -fsSLo "$RUNNER_TEMP/$f" "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/$f"
+          echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP"
+          sudo install -m 755 "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" /usr/local/bin/shellcheck
+          shellcheck --version
+          pipx install "ruff==$RUFF_VERSION"
       - name: Run checks
         run: scripts/check

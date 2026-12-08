@@ -392,8 +392,8 @@ rotate_one() {
 
     if [ "$DRY_RUN" -eq 1 ]; then
         if [ "$RESUME" -eq 1 ]; then finish planned "would resume an interrupted rotation"; fi
-        # shellcheck disable=SC2086
-        set -- $CANDIDATES
+        local CAND; read -r -a CAND <<< "$CANDIDATES"
+        set -- "${CAND[@]}"
         TO=$(new_key_label "$1")
         if [ "$(new_key_rank "$1")" -gt "$CUR_RANK" ]; then
             finish planned "would upgrade"
@@ -431,10 +431,10 @@ rotate_one() {
         TO=$(new_key_label "$t")
         info "[$TARGET] Generating $TO key..."
         discard_next
-        local KARGS
-        KARGS=$(keygen_args "$t") || { discard_next; finish failed "no key type for $t; nothing changed"; }
-        # shellcheck disable=SC2086  # fixed words from keygen_args
-        ssh-keygen -q $KARGS -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
+        local KARGS_LINE KARGS
+        KARGS_LINE=$(keygen_args "$t") || { discard_next; finish failed "no key type for $t; nothing changed"; }
+        read -r -a KARGS <<< "$KARGS_LINE"          # fixed words, e.g. "-t ecdsa -b 384"
+        ssh-keygen -q "${KARGS[@]}" -N "" -C "$COMMENT" -f "$NEXT" >/dev/null
         if [ ! -f "$NEXT" ] || [ ! -f "$NEXT.pub" ]; then
             discard_next; finish failed "ssh-keygen failed; nothing changed"
         fi
