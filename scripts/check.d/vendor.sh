@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stage: vendor — every file in lib/ui/vendor/ matches its recorded SHA-384.
-# Fails on: hash mismatch, file listed but missing, js/css file present but
-# not listed in SHA384SUMS.
+# Fails on: hash mismatch, file listed but missing, any other file present but
+# not listed in SHA384SUMS (only PROVENANCE and the list itself are exempt).
 set -u
 VENDOR_DIR="$REPO_ROOT/lib/ui/vendor"
 SUMS="$VENDOR_DIR/SHA384SUMS"
@@ -18,9 +18,10 @@ else
 fi
 
 rc=0
-for f in *.js *.css; do
+for f in * .[!.]*; do
     [ -e "$f" ] || continue
-    if ! grep -q "  $f\$" SHA384SUMS; then
+    case "$f" in PROVENANCE|SHA384SUMS) continue ;; esac
+    if ! awk -v f="$f" '$2 == f {found = 1} END {exit !found}' SHA384SUMS; then
         echo "  $f present in vendor/ but not recorded in SHA384SUMS" >&2
         rc=1
     fi

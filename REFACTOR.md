@@ -440,7 +440,23 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 **Goal:** every defended threat in [ARCHITECTURE.md §2](ARCHITECTURE.md#2-threat-model) has an automated test that *would* fail if the defence regressed.
 
-### Tasks (Phase 6)
+> **Status: COMPLETE (2026-12-08).** Each threat has a test that fails when its defence is removed. Every test was checked by breaking that defence in a copy of the repo and watching it fail.
+>
+> - `tests/bash/test_threats.sh` covers:
+>   - **A:** three logins, three different keys.
+>   - **B:** no non-empty file shared between two hosts, and no local user or host name in a key comment.
+>   - **C:** a changed key, a new key next to the stored one, and a new login on a known host are each refused with the store unchanged; plain `ssh` is pinned (`ssh -G`).
+>   - **D:** the store's modes after install, `ssh-new`, a refused `ssh-new`, `ssh-conf`, `ssh-template` and `ssh-host-rotate`.
+>   - **W1:** a partial scan is refused, and the host keeps its identity.
+>
+>   It runs on the ssh and ssh-keyscan test doubles, so it needs no sshd and never skips.
+> - `tests/python/test_threat_web.py` covers **E:** it starts the real `ssh-ui` with a sandbox `HOME` and checks the cookie, the token exchange, and the Origin rules.
+> - `tests/bash/test_vendor_tamper.sh` covers **F:** a changed byte, appended code, a missing file, an unrecorded file of any type, a forged hash line, and a missing list each fail `scripts/check vendor`.
+>
+> The tests found three gaps, all fixed:
+> - **E:** POST and DELETE requests checked no `Origin`, and the WebSocket accepted any port on localhost. A page on another local port gets the `SameSite=Strict` cookie, so it could drive the UI. The server now requires its own origin.
+> - **F:** the vendor stage ignored unrecorded files that were neither `.js` nor `.css`.
+> - **D:** `install.sh` made the store's `lib/` directories 0755.
 
 For each defended threat (A–F):
 
