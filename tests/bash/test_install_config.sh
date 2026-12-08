@@ -322,5 +322,38 @@ check "host verifies against its pin" [ "$(setting root@alpha.test userknownhost
 check "identity comes from this host's directory" grep -qF -- "$UUID_PATH/%r/identity" <<<"$(setting root@alpha.test identityfile)"
 refute "trusted.conf left behind" [ -e "$UUID_PATH/trusted.conf" ]
 
+new_case "a config that cannot be written: the install says so and stops"
+printf 'Host example\n    User me\n' > "$CFG"
+cp "$CFG" "$SANDBOX/$N/cfg.before"
+chmod 400 "$CFG"
+install
+chmod 600 "$CFG"
+if [ "$(id -u)" -ne 0 ]; then                 # root writes a 0400 file anyway
+    check "installer exit non-zero" [ "$STATUS" -ne 0 ]
+    check "says writing failed and where the backup is" grep -q "Writing .* failed; restore it from" "$SANDBOX/$N/out"
+    refute "says the config was updated" grep -q "Config updated" "$SANDBOX/$N/out"
+    check "config unchanged" cmp -s "$CFG" "$SANDBOX/$N/cfg.before"
+fi
+
+new_case "a command that cannot be copied: the install says so and stops"
+mkdir -p "$STORE/bin"
+mkdir "$STORE/bin/ssh-list"                   # a directory where a command goes
+install
+check "installer exit non-zero" [ "$STATUS" -ne 0 ]
+check "says the copy failed" grep -q "Copying the commands to .* failed" "$SANDBOX/$N/out"
+refute "says the install completed" grep -q "Installation complete" "$SANDBOX/$N/out"
+
+new_case "index_host_keys reports a link it could not make"
+install
+add_host alpha.test
+chmod 500 "$STORE/by-key"
+( source "$STORE/bin/_ssh-unique-key.inc.sh"; rm -f "$KEY_DIR"/* 2>/dev/null; index_host_keys "$UUID_PATH" ) 2>/dev/null; st=$?
+chmod 700 "$STORE/by-key"
+if [ "$(id -u)" -ne 0 ]; then
+    check "non-zero when a link fails" [ "$st" -ne 0 ]
+fi
+( source "$STORE/bin/_ssh-unique-key.inc.sh"; index_host_keys "$UUID_PATH" ); st=$?
+check "zero when every link is made" [ "$st" -eq 0 ]
+
 export HOME="$REAL_HOME"
 exit "$rc"

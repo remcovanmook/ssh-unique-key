@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -u
+# No set -e: every step that must stop the command checks its own status
+# (set -e skips failures inside && lists, conditions and $(...)).
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -22,7 +24,7 @@ usage() {
     echo "  edit-config <name>    Edit template config"
     echo "  remove <name>         Remove template (refused while logins use it)"
     echo "Options:"
-    echo "  --json                One JSON result object on stdout (create,"
+    echo "  --json                One JSON result object on stdout (list, create,"
     echo "                        generate-keys, remove); progress on stderr"
     echo "  --yes                 Do not ask before removing"
     echo "  -v, --verbose         Enable verbose output"
@@ -74,20 +76,30 @@ TEMPLATE_PATH="$TEMPLATE_DIR/$TEMPLATE_NAME"
 
 case "$COMMAND" in
     list)
-        if [ ! -d "$TEMPLATE_DIR" ]; then exit 0; fi
         echo "Templates:"
-        ls -1 "$TEMPLATE_DIR" | while read -r tmpl; do
+        LIST="" sep=""
+        for tdir in "$TEMPLATE_DIR"/*/; do
+            [ -d "$tdir" ] || continue
+            tmpl=$(basename "$tdir")
+            ttype=standard; issuer=""
+            if [ -f "$TEMPLATE_DIR/$tmpl/.type" ]; then ttype=$(head -1 "$TEMPLATE_DIR/$tmpl/.type"); fi
+            if [ -f "$TEMPLATE_DIR/$tmpl/.issuer" ]; then issuer=$(head -1 "$TEMPLATE_DIR/$tmpl/.issuer"); fi
+            if ls "$TEMPLATE_DIR/$tmpl"/id_*_sk >/dev/null 2>&1; then ttype=hardware; fi
             TYPE=""
-            [ -f "$TEMPLATE_DIR/$tmpl/.type" ] && TYPE="($(cat "$TEMPLATE_DIR/$tmpl/.type"))"
-            [ -f "$TEMPLATE_DIR/$tmpl/.issuer" ] && TYPE="$TYPE [$(cat "$TEMPLATE_DIR/$tmpl/.issuer")]"
+            [ "$ttype" = standard ] || TYPE="($ttype)"
+            [ -z "$issuer" ] || TYPE="$TYPE [$issuer]"
             echo "  - $tmpl $TYPE"
+            LIST="$LIST$sep{\"name\":\"$(json_str "$tmpl")\",\"type\":\"$(json_str "$ttype")\",\"issuer\":\"$(json_str "$issuer")\"}"
+            sep=","
         done
+        if [ "$JSON" -eq 1 ]; then printf '{"ok":true,"action":"template-list","templates":[%s]}\n' "$LIST" >&3; fi
         ;;
     create)
         if [ -z "$TEMPLATE_NAME" ]; then err "Name required."; fi
         if [ -d "$TEMPLATE_PATH" ]; then err "Template '$TEMPLATE_NAME' exists."; fi
-        mkdir -p -m 700 "$TEMPLATE_PATH"
-        touch "$TEMPLATE_PATH/config" && chmod 600 "$TEMPLATE_PATH/config"
+        mkdir -p -m 700 "$TEMPLATE_PATH" || err "Cannot create $TEMPLATE_PATH."
+        { touch "$TEMPLATE_PATH/config" && chmod 600 "$TEMPLATE_PATH/config"; } ||
+            { rm -rf "$TEMPLATE_PATH"; err "Cannot create $TEMPLATE_PATH/config."; }
         echo "Created template: $TEMPLATE_NAME"
         log_event "template-create" "$TEMPLATE_NAME" "Created empty template"
         result action template-create name "$TEMPLATE_NAME"
@@ -125,8 +137,10 @@ case "$COMMAND" in
     generate-sk)
         if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
         echo "Generating hardware-backed keys. Touch token when prompted."
-        ssh-keygen -t ed25519-sk -f "$TEMPLATE_PATH/id_ed25519_sk" -N "" -C "$TEMPLATE_NAME-sk"
-        chmod 600 "$TEMPLATE_PATH"/id_*sk && chmod 644 "$TEMPLATE_PATH"/id_*sk.pub
+        ssh-keygen -t ed25519-sk -f "$TEMPLATE_PATH/id_ed25519_sk" -N "" -C "$TEMPLATE_NAME-sk" ||
+            err "ssh-keygen could not make a hardware key (is the token plugged in?)."
+        { chmod 600 "$TEMPLATE_PATH"/id_*sk && chmod 644 "$TEMPLATE_PATH"/id_*sk.pub; } ||
+            err "Could not set the permissions of the new key."
         rm -f "$TEMPLATE_PATH/.type" "$TEMPLATE_PATH/.issuer"
         log_event "template-gensk" "$TEMPLATE_NAME" "Generated hardware keys"
         ;;
@@ -136,7 +150,9 @@ case "$COMMAND" in
             err "opkssh command not found. Please install OpenPubKey first."
         fi
         
-        read -p "Enter Identity Provider (Issuer) URL or shortcut (e.g. 'google') [Leave empty for default]: " INPUT_ISSUER
+        INPUT_ISSUER=""
+        read -r -p "Enter Identity Provider (Issuer) URL or shortcut (e.g. 'google') [Leave empty for default]: " INPUT_ISSUER ||
+            err "No answer (end of input). Nothing was changed."
         
         # --- Shortcut Expansion ---
         case "$INPUT_ISSUER" in
@@ -149,50 +165,54 @@ case "$COMMAND" in
         OPK_ARGS=()
         if [ -n "$ISSUER" ]; then
             validate_issuer_url "$ISSUER" >/dev/null || err "The issuer must be a plain https URL (or google, microsoft, gitlab)."
-            echo "$ISSUER" > "$TEMPLATE_PATH/.issuer"
+            echo "$ISSUER" > "$TEMPLATE_PATH/.issuer" || err "Cannot write $TEMPLATE_PATH/.issuer."
             OPK_ARGS=(--issuer "$ISSUER")
         else
             rm -f "$TEMPLATE_PATH/.issuer"
         fi
         
         echo "Starting opkssh login workflow..."
-        opkssh login ${OPK_ARGS[@]+"${OPK_ARGS[@]}"}
+        opkssh login ${OPK_ARGS[@]+"${OPK_ARGS[@]}"} || err "opkssh login failed."
         
         echo "--------------------------------------------------------"
         echo "Please verify where opkssh saved your key (e.g. ~/.ssh/id_ecdsa)"
-        read -p "Enter path to generated private key: " KEY_PATH
+        KEY_PATH=""
+        read -r -p "Enter path to generated private key: " KEY_PATH || err "No answer (end of input)."
         
         if [ ! -f "$KEY_PATH" ]; then
             err "Key not found at $KEY_PATH"
         fi
         
         echo "Importing keys to template..."
-        cp "$KEY_PATH" "$TEMPLATE_PATH/identity"
-        if [ -f "${KEY_PATH}.pub" ]; then cp "${KEY_PATH}.pub" "$TEMPLATE_PATH/identity.pub"; fi
+        cp "$KEY_PATH" "$TEMPLATE_PATH/identity" || err "Could not copy $KEY_PATH."
+        if [ -f "${KEY_PATH}.pub" ]; then
+            cp "${KEY_PATH}.pub" "$TEMPLATE_PATH/identity.pub" || err "Could not copy ${KEY_PATH}.pub."
+        fi
         
         CERT_PATH="${KEY_PATH}-cert.pub"
         if [ ! -f "$CERT_PATH" ]; then
             echo "Certificate not found at default location ($CERT_PATH)."
-            read -p "Enter path to signed certificate (or leave empty if none): " INPUT_CERT
+            INPUT_CERT=""
+            read -r -p "Enter path to signed certificate (or leave empty if none): " INPUT_CERT || true
             CERT_PATH="$INPUT_CERT"
         fi
         
         if [ -n "$CERT_PATH" ] && [ -f "$CERT_PATH" ]; then
-            cp "$CERT_PATH" "$TEMPLATE_PATH/identity-cert.pub"
+            cp "$CERT_PATH" "$TEMPLATE_PATH/identity-cert.pub" || err "Could not copy $CERT_PATH."
             echo "Certificate imported."
         else
             warn "No certificate imported. This might just be a standard key login."
         fi
         
-        echo "opk" > "$TEMPLATE_PATH/.type"
-        chmod 600 "$TEMPLATE_PATH/identity"
+        { echo "opk" > "$TEMPLATE_PATH/.type" && chmod 600 "$TEMPLATE_PATH/identity"; } ||
+            err "Could not finish the template."
         
         echo "Template configured for OpenPubKey."
         log_event "template-opk" "$TEMPLATE_NAME" "Generated OPK identity (Issuer: ${ISSUER:-default})"
         ;;
     edit-config)
         if [ ! -d "$TEMPLATE_PATH" ]; then err "Template not found."; fi
-        ${EDITOR:-nano} "$TEMPLATE_PATH/config"
+        ${EDITOR:-nano} "$TEMPLATE_PATH/config" || err "The editor exited with an error; not recorded."
         log_event "template-edit" "$TEMPLATE_NAME" "Edited config"
         ;;
     remove)
@@ -208,7 +228,7 @@ case "$COMMAND" in
             read -r -p "Delete template '$TEMPLATE_NAME'? (y/N) " c
             [[ "$c" == "y" || "$c" == "Y" ]] || { echo "Nothing deleted."; exit 0; }
         fi
-        rm -rf "${TEMPLATE_PATH:?}"
+        rm -rf "${TEMPLATE_PATH:?}" || err "Could not delete $TEMPLATE_PATH completely."
         echo "Deleted."
         log_event "template-delete" "$TEMPLATE_NAME" "Deleted template"
         result action template-delete name "$TEMPLATE_NAME"

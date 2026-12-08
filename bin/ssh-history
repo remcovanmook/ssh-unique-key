@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -u
+# No set -e: every step that must stop the command checks its own status
+# (set -e skips failures inside && lists, conditions and $(...)).
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -11,12 +13,16 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     echo "Usage: ssh-history [command] [args]"
     echo "Commands:"
     echo "  list [-n count]        Show recent operations (the default)"
     echo "  keys <host>            Show history for a host and its logins"
     echo "  templates [name]       Show history for templates"
+    echo "  --json                 One JSON object per entry, then the result"
     echo "  -v, --verbose          Enable verbose output"
     echo "  -h, --help             Show this help message"
     echo "  -V, --version          Show version information"
@@ -29,6 +35,7 @@ while [[ $# -gt 0 ]]; do
         -h|--help) usage ;;
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         *) POSITIONAL_ARGS+=("$1"); shift ;;    # subcommand flags such as -n
     esac
 done
@@ -43,6 +50,7 @@ if [ -f "$LEGACY_LOG_FILE" ]; then
 fi
 if [ ! -s "$LOG_FILE" ]; then
     echo "No operations recorded yet."
+    json_result true %count 0
     exit 0
 fi
 
@@ -70,24 +78,35 @@ rows() {
     ' "$LOG_FILE"
 }
 table() { { printf 'TIMESTAMP\tUSER\tACTION\tTARGET\tDETAILS\n'; cat; } | column -t -s "$(printf '\t')"; }
+# show — the rows on stdin as a table, or under --json as one "entry" event
+# each and a result with the count.
+show() {
+    if [ "$JSON" -ne 1 ]; then table; return; fi
+    local ts u act t d n=0
+    while IFS=$'\t' read -r ts u act t d; do
+        json_event entry ts "$ts" user "$u" action "$act" target "$t" details "$d"
+        n=$((n + 1))
+    done
+    json_result true %count "$n"
+}
 
 case "$COMMAND" in
     list)
         COUNT="20"
         if [ "${1:-}" == "-n" ]; then COUNT="${2:-}"; fi
         case "$COUNT" in ''|*[!0-9]*) err "-n takes a number." ;; esac
-        rows all | tail -n "$COUNT" | table
+        rows all | tail -n "$COUNT" | show
         ;;
     keys)
         [ -n "${1:-}" ] || usage 1
         validate_hostname "$1" >/dev/null || exit 1
         echo "History for host: $1"
-        rows host "$1" | table
+        rows host "$1" | show
         ;;
     templates)
         if [ -n "${1:-}" ]; then validate_template_name "$1" >/dev/null || exit 1; fi
         if [ -z "${1:-}" ]; then echo "Template operations:"; else echo "History for template: $1"; fi
-        rows template "${1:-}" | table
+        rows template "${1:-}" | show
         ;;
     *) usage 1 ;;
 esac

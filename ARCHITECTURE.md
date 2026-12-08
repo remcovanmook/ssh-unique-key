@@ -336,6 +336,8 @@ The idea behind `%K` — find the host by its key, whatever it is called — is 
 
 ## 7. Control flow per operation
 
+Every command runs with `set -u` and without `set -e`. Each step that must stop the command checks its own status (`… || err "…"`). `set -e` was dropped because it does not stop on a failure inside an `&&` list (`cat new > config && chmod 600 config`), a condition or a `$(…)`. Those were exactly the places where a failed write went unnoticed. Loops that must report a failure read from a redirect (`while read …; done < <(…)`), not a pipe, so their status reaches the caller. File copies go through a loop that checks each `cp`, not `find -exec … \;`, which returns 0 even when a copy fails.
+
 ### `ssh-new user@host`
 
 ```text
@@ -591,7 +593,7 @@ The web UI is **stdlib-only Python** (post-refactor) plus **vendored JavaScript*
 
 Every state-mutating endpoint shells out to a `bin/ssh-*` script and reads `--json` output.
 
-`--json` for `ssh-new`, `ssh-conf`, `ssh-host-rotate`, `ssh-template-rotate`, `ssh-backup` and `ssh-restore` comes from one helper in the shared include, `json_wrap`. With `--json`, the command runs again as a child whose stdout is sent to stderr and whose fd 3 is the JSON stream: `json_event` writes one object per event, `json_result` the result, `{"event":"result","ok":...}`. The wrapper passes each line on and guarantees the last one is a result. When the child ends without one (an `err`, a failing command under `set -e`, a signal), the wrapper writes `"ok":false` with the child's last error message, which `err` also sends to fd 4, and `"exit"`. The exit status is the child's. Because of this, no exit path needs its own JSON, and a validator that fails in a `$(...)` still names its error. Python does not call `ssh-keygen`/`ssh-keyscan`/`ssh-copy-id` directly. This eliminates the duplicated command-construction logic (W3) and ensures every mutation passes through `log_event`.
+`--json` for `ssh-new`, `ssh-conf`, `ssh-host-rotate`, `ssh-template-rotate`, `ssh-backup` and `ssh-restore` comes from one helper in the shared include, `json_wrap`. With `--json`, the command runs again as a child whose stdout is sent to stderr and whose fd 3 is the JSON stream: `json_event` writes one object per event, `json_result` the result, `{"event":"result","ok":...}`. The wrapper passes each line on and guarantees the last one is a result. When the child ends without one (an `err`, an unexpected exit, a signal), the wrapper writes `"ok":false` with the child's last error message, which `err` also sends to fd 4, and `"exit"`. The exit status is the child's. Because of this, no exit path needs its own JSON, and a validator that fails in a `$(...)` still names its error. Python does not call `ssh-keygen`/`ssh-keyscan`/`ssh-copy-id` directly. This eliminates the duplicated command-construction logic (W3) and ensures every mutation passes through `log_event`.
 
 ### WebSocket protocol (hand-rolled)
 

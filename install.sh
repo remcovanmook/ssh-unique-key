@@ -1,6 +1,8 @@
 #!/bin/bash
-set -e
-SOURCE_DIR=$(cd "$(dirname "$0")/bin" && pwd)
+set -u
+# No set -e: every step that must stop the install checks its own status
+# (set -e skips failures inside && lists, conditions and $(...)).
+SOURCE_DIR=$(cd "$(dirname "$0")/bin" && pwd) || exit 1
 TARGET_DIR="${HOME}/bin"
 CONFIG_FILE="${HOME}/.ssh/config"
 KEYS_DIR="${HOME}/.ssh/unique_keys"
@@ -104,8 +106,8 @@ get_config_block() {
 # PATH to parse the block before it goes anywhere near ~/.ssh/config.
 block_parses() {
     local tmp rc=0
-    tmp=$(mktemp)
-    get_config_block > "$tmp"
+    tmp=$(mktemp) || err "Cannot create a temporary file."
+    get_config_block > "$tmp" || { rm -f "$tmp"; err "Cannot write $tmp."; }
     BLOCK_ERROR=$(ssh -F "$tmp" -G sshuk-probe.invalid 2>&1 >/dev/null) || rc=1
     rm -f "$tmp"
     return "$rc"
@@ -149,8 +151,8 @@ refresh_host_state() {
         case "$before" in
             1) msg "Upgraded the key store to schema $SSHK_SCHEMA (history.log -> history.jsonl)." ;;
         esac
-        rm -rf "$KEY_DIR" "$BASE_DIR/conn"
-        mkdir -p -m 700 "$KEY_DIR"
+        rm -rf "$KEY_DIR" "$BASE_DIR/conn" || err "Cannot clear $KEY_DIR."
+        mkdir -p -m 700 "$KEY_DIR" || err "Cannot create $KEY_DIR."
         count=0
         stray=0
         notices=0
@@ -219,21 +221,23 @@ remove_config_block() {
     fi
     local backup tmp
     backup="$CONFIG_FILE.sshuk-backup-$(date +%Y%m%d%H%M%S)"
-    cp -p "$CONFIG_FILE" "$backup"
-    tmp=$(mktemp)
-    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" > "$tmp"
-    cat "$tmp" > "$CONFIG_FILE"
+    cp -p "$CONFIG_FILE" "$backup" || err "Cannot back up $CONFIG_FILE; it was not changed."
+    tmp=$(mktemp) || err "Cannot create a temporary file; $CONFIG_FILE was not changed."
+    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" > "$tmp" ||
+        { rm -f "$tmp"; err "Cannot read $CONFIG_FILE; it was not changed."; }
+    cat "$tmp" > "$CONFIG_FILE" || { rm -f "$tmp"; err "Writing $CONFIG_FILE failed; restore it from $backup."; }
     rm -f "$tmp"
     msg "Removed the ssh-unique-key block from $CONFIG_FILE (previous version: $backup)."
 }
 
 setup_config() {
     msg "Ensuring directory structure..."
-    mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d}
+    mkdir -p -m 700 "$KEYS_DIR"/{host-uuid,by-key,by-host,templates,config-top.d,config-bottom.d} ||
+        err "Cannot create the key store in $KEYS_DIR."
     refresh_host_state || exit 1
 
     msg "Setting up SSH config..."
-    mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"
+    { mkdir -p -m 700 "${HOME}/.ssh" && touch "$CONFIG_FILE"; } || err "Cannot create $CONFIG_FILE."
 
     local has_start=0 has_end=0 current tmp backup
     if grep -qxF -- "$BLOCK_START" "$CONFIG_FILE"; then has_start=1; fi
@@ -254,19 +258,27 @@ setup_config() {
     fi
 
     backup="$CONFIG_FILE.sshuk-backup-$(date +%Y%m%d%H%M%S)"
-    cp -p "$CONFIG_FILE" "$backup"
+    cp -p "$CONFIG_FILE" "$backup" || err "Cannot back up $CONFIG_FILE; it was not changed."
     msg "Previous config saved as $backup"
 
-    tmp=$(mktemp)
-    get_config_block > "$tmp"
-    # A blank line separates a newly added block from what follows; when
-    # replacing, the old block's own separator is already there.
-    [ "$has_start" -eq 1 ] || echo "" >> "$tmp"
-    # Every line outside the old block is kept as it was.
-    awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE" >> "$tmp"
+    tmp=$(mktemp) || err "Cannot create a temporary file; $CONFIG_FILE was not changed."
+    # The new file is built in full first: a step that fails leaves the
+    # config as it was.
+    if ! {
+        get_config_block &&
+        # A blank line separates a newly added block from what follows; when
+        # replacing, the old block's own separator is already there.
+        { [ "$has_start" -eq 1 ] || echo ""; } &&
+        # Every line outside the old block is kept as it was.
+        awk -v s="$BLOCK_START" -v e="$BLOCK_END" '$0 == s {p=1; next} $0 == e {p=0; next} !p {print}' "$CONFIG_FILE"
+    } > "$tmp"; then
+        rm -f "$tmp"
+        err "Cannot build the new $CONFIG_FILE; it was not changed."
+    fi
     # Written in place (not renamed over) so a symlinked config stays a symlink.
-    cat "$tmp" > "$CONFIG_FILE" && chmod 600 "$CONFIG_FILE"
+    cat "$tmp" > "$CONFIG_FILE" || { rm -f "$tmp"; err "Writing $CONFIG_FILE failed; restore it from $backup."; }
     rm -f "$tmp"
+    chmod 600 "$CONFIG_FILE" || warn "Could not make $CONFIG_FILE private (chmod 600)."
     msg "Config updated."
 }
 
@@ -292,6 +304,18 @@ check_store_schema() {
     esac
 }
 
+# copy_files DEST FILE... — copy each regular file (directories and names a
+# glob did not match are skipped); fails if any copy fails.
+copy_files() {
+    local dest="$1" f rc=0
+    shift
+    for f in "$@"; do
+        [ -f "$f" ] || continue
+        cp -f "$f" "$dest/" || rc=1
+    done
+    return "$rc"
+}
+
 do_install() {
     check_deps
     check_store_schema
@@ -301,18 +325,20 @@ do_install() {
     # `mkdir -p -m 700 a/b` gives 700 to b only, so the store itself is made
     # (and, for stores created by earlier versions, corrected) explicitly.
     # tmp/ holds short-lived working files.
-    mkdir -p "$KEYS_DIR" && chmod 700 "$KEYS_DIR"
-    [ -d "$KEYS_DIR/tmp" ] && chmod 700 "$KEYS_DIR/tmp"
-    mkdir -p -m 700 "$INSTALL_LIB"
-    # Copy from repo source to stable lib dir, explicitly excluding directories/pycache
-    find "$SOURCE_DIR" -maxdepth 1 -type f -not -name '.*' -exec cp -f {} "$INSTALL_LIB/" \;
+    { mkdir -p "$KEYS_DIR" && chmod 700 "$KEYS_DIR"; } || err "Cannot create $KEYS_DIR."
+    if [ -d "$KEYS_DIR/tmp" ]; then chmod 700 "$KEYS_DIR/tmp" || err "Cannot make $KEYS_DIR/tmp private."; fi
+    mkdir -p -m 700 "$INSTALL_LIB" || err "Cannot create $INSTALL_LIB."
+    # Copy from repo source to stable lib dir: files only (no directories,
+    # no pycache), and not dot files.
+    copy_files "$INSTALL_LIB" "$SOURCE_DIR"/* ||
+        err "Copying the commands to $INSTALL_LIB failed; run ./install.sh again."
     # Commands that no longer exist in this version (renamed or removed):
     # take them out of the store and their links out of $TARGET_DIR.
     for f in "$INSTALL_LIB"/*; do
         [ -f "$f" ] || continue
         name=$(basename "$f")
         if [ ! -e "$SOURCE_DIR/$name" ]; then
-            rm -f "$f"
+            rm -f "$f" || err "Cannot remove the old $f."
             msg "  Removed $name (no longer part of ssh-unique-key)"
         fi
     done
@@ -322,23 +348,24 @@ do_install() {
             "$INSTALL_LIB"/*) [ -e "$l" ] || rm -f "$l" ;;
         esac
     done
-    chmod +x "$INSTALL_LIB"/*
+    chmod +x "$INSTALL_LIB"/* || err "Cannot make the commands in $INSTALL_LIB executable."
 
     # Copy lib/ assets (ssh-ui.py, ssh_ui/ package, ui/*)
     LIB_SRC_DIR="$(dirname "$SOURCE_DIR")/lib"
     LIB_DEST_DIR="$(dirname "$INSTALL_LIB")/lib"
     msg "Installing lib assets to $LIB_DEST_DIR..."
-    mkdir -p "$LIB_DEST_DIR"
-    cp -f "$LIB_SRC_DIR/ssh-ui.py" "$LIB_DEST_DIR/"
+    { mkdir -p "$LIB_DEST_DIR" && cp -f "$LIB_SRC_DIR/ssh-ui.py" "$LIB_DEST_DIR/"; } ||
+        err "Copying the web UI to $LIB_DEST_DIR failed; run ./install.sh again."
     # The stdlib-only Python package behind ssh-ui
-    mkdir -p "$LIB_DEST_DIR/ssh_ui"
-    find "$LIB_SRC_DIR/ssh_ui" -maxdepth 1 -type f -name '*.py' -exec cp -f {} "$LIB_DEST_DIR/ssh_ui/" \;
+    { mkdir -p "$LIB_DEST_DIR/ssh_ui" &&
+      copy_files "$LIB_DEST_DIR/ssh_ui" "$LIB_SRC_DIR/ssh_ui"/*.py; } ||
+        err "Copying the web UI to $LIB_DEST_DIR failed; run ./install.sh again."
 
     UI_SRC_DIR="$LIB_SRC_DIR/ui"
     UI_DEST_DIR="$LIB_DEST_DIR/ui"
     if [ -d "$UI_SRC_DIR" ]; then
-        mkdir -p "$UI_DEST_DIR"
-        find "$UI_SRC_DIR" -maxdepth 1 -type f -exec cp -f {} "$UI_DEST_DIR/" \;
+        { mkdir -p "$UI_DEST_DIR" && copy_files "$UI_DEST_DIR" "$UI_SRC_DIR"/* "$UI_SRC_DIR"/.[!.]*; } ||
+            err "Copying the web UI to $UI_DEST_DIR failed; run ./install.sh again."
     fi
 
     # Vendored web-UI assets (xterm.js). No network fetch: every byte the UI
@@ -346,12 +373,12 @@ do_install() {
     VENDOR_SRC_DIR="$UI_SRC_DIR/vendor"
     if [ -d "$VENDOR_SRC_DIR" ]; then
         msg "Installing vendored UI assets..."
-        mkdir -p "$UI_DEST_DIR/vendor"
-        find "$VENDOR_SRC_DIR" -maxdepth 1 -type f -exec cp -f {} "$UI_DEST_DIR/vendor/" \;
+        { mkdir -p "$UI_DEST_DIR/vendor" && copy_files "$UI_DEST_DIR/vendor" "$VENDOR_SRC_DIR"/* "$VENDOR_SRC_DIR"/.[!.]*; } ||
+            err "Copying the web UI to $UI_DEST_DIR/vendor failed; run ./install.sh again."
     fi
 
     msg "Linking scripts to PATH ($TARGET_DIR)..."
-    mkdir -p "$TARGET_DIR"
+    mkdir -p "$TARGET_DIR" || err "Cannot create $TARGET_DIR."
     for f in "$INSTALL_LIB"/*; do
         [ -f "$f" ] || continue
         name=$(basename "$f")
@@ -359,7 +386,7 @@ do_install() {
         
         # Remove existing file/link to ensure clean update
         if [ -e "$target_link" ] || [ -L "$target_link" ]; then
-            rm -f "$target_link"
+            rm -f "$target_link" || err "Cannot replace $target_link."
         fi
 
         # Sourced includes and the helper ssh runs itself are not commands
@@ -368,7 +395,7 @@ do_install() {
             _*|ssh-unique-key-conn) continue ;;
         esac
 
-        ln -s "$f" "$target_link"
+        ln -s "$f" "$target_link" || err "Cannot link $target_link."
         msg "  Linked $name"
     done
 
@@ -425,7 +452,7 @@ if [ "$MODE" == "uninstall" ]; then
     done
 
     warn "Removing installed binaries from $INSTALL_LIB..."
-    rm -rf "$INSTALL_LIB"
+    rm -rf "$INSTALL_LIB" || err "Could not remove $INSTALL_LIB completely."
 
     warn "Your keys in $KEYS_DIR were NOT removed."
 else

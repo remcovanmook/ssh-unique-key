@@ -135,10 +135,11 @@ if [ "${#POSITIONAL[@]}" -eq 1 ]; then
     if host_pin_current "$D"; then echo "  pinned:     yes"; else echo "  pinned:     NO (re-run ./install.sh)"; fi
     echo "  host keys:"
     TMPK=$(mktemp); trap 'rm -f "$TMPK"' EXIT
-    stored_host_keys "$D/known_host_keys" | while read -r t k; do
+    while read -r t k; do
+        [ -n "$t" ] || continue
         printf '%s %s\n' "$t" "$k" > "$TMPK"
         ssh-keygen -l -f "$TMPK" 2>/dev/null | awk '{printf "    %-18s %s\n", $NF, $2}'
-    done
+    done < <(stored_host_keys "$D/known_host_keys")
     echo "  logins:"
     for u in $(users_of "$D"); do
         login_info "$D" "$u"
