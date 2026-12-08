@@ -7,6 +7,7 @@ REPO_ROOT=${REPO_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 REAL_HOME="$HOME"; REAL_PATH="$PATH"
 SANDBOX=$(mktemp -d /tmp/sshuk-br.XXXXXX)    # short: gpg-agent socket paths are limited
 export GNUPGHOME="$SANDBOX/gnupg"; mkdir -m 700 "$GNUPGHOME"
+# shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() { gpgconf --kill gpg-agent >/dev/null 2>&1; rm -rf "$SANDBOX"; }
 trap cleanup EXIT
 unset SSH_AUTH_SOCK
@@ -37,7 +38,7 @@ new_home() {
 populate() {
     ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/hk$N"
     HDIR="$STORE/host-uuid/$(sha "$(blob "$SANDBOX/hk$N.pub")")"
-    mkdir -p -m 700 "$HDIR/root" "$HDIR/deploy" "$STORE/templates/yubi"
+    (umask 077 && mkdir -p "$HDIR/root" "$HDIR/deploy" "$STORE/templates/yubi")
     echo "alpha.test $(blob "$SANDBOX/hk$N.pub")" > "$HDIR/known_host_keys"; : > "$HDIR/config"
     ssh-keygen -q -t ed25519 -N "" -f "$HDIR/root/identity"
     ssh-keygen -q -t ed25519 -N "" -f "$STORE/templates/yubi/id_ed25519"

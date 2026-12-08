@@ -19,6 +19,7 @@ if [ -z "$SSHD" ]; then echo "  [SKIP] no sshd binary found"; exit 0; fi
 
 S=$(mktemp -d /tmp/sshuk-e.XXXXXX)           # short: unix-socket paths are limited
 AGENT_PID=""
+# shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
     for p in "$S"/*.pid; do [ -f "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
     [ -n "$AGENT_PID" ] && kill "$AGENT_PID" 2>/dev/null
@@ -83,7 +84,8 @@ EOF
 # provision NAME-OF-SSHD REGISTERED-NAME... — what ssh-new leaves behind.
 provision() {
     local n="$1"; shift
-    local dir="$K/host-uuid/$(printf '%064d' 0 | tr 0 "$(echo "$n" | tr 'A-Z' 'a-z' | cut -c1)")" name
+    local dir name
+    dir="$K/host-uuid/$(printf '%064d' 0 | tr 0 "$(printf '%s' "$n" | LC_ALL=C tr '[:upper:]' '[:lower:]' | cut -c1)")"
     mkdir -p "$dir/$ME"
     cp "$S/unique_$n" "$dir/$ME/identity"; cp "$S/unique_$n.pub" "$dir/$ME/identity.pub"
     echo "x $(awk '{print $1" "$2}' "$S/hostkey_$n.pub")" > "$dir/known_host_keys"
@@ -120,6 +122,7 @@ Host never.test
 EOF
 echo "[127.0.0.1]:$PORT_X $(awk '{print $1" "$2}' "$S/hostkey_X.pub")" > "$HOME/.ssh/known_hosts"
 
+# shellcheck disable=SC2329  # called through check/refute
 connect() { # connect NAME -> OUT, logged in?
     OUT=$(ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=5 "$ME@$1" 'echo LOGGED-IN' 2>&1 </dev/null)
     sleep 0.3
@@ -134,6 +137,7 @@ connect() { # connect NAME -> OUT, logged in?
 }
 mark() { MARK=$(wc -l < "$S/sshd_$1.log" | tr -d ' '); }
 # Did server N see this key fingerprint since the last mark?
+# shellcheck disable=SC2329  # called through check/refute
 saw() { tail -n +"$((MARK + 1))" "$S/sshd_$1.log" | grep -qF -- "$2"; }
 fp_unique() { ssh-keygen -l -f "$S/unique_$1.pub" | awk '{print $2}'; }
 

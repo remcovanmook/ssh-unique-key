@@ -9,7 +9,7 @@ SUMS="$VENDOR_DIR/SHA384SUMS"
 [ -d "$VENDOR_DIR" ] || { echo "  missing $VENDOR_DIR" >&2; exit 1; }
 [ -f "$SUMS" ] || { echo "  missing $SUMS" >&2; exit 1; }
 
-cd "$VENDOR_DIR"
+cd "$VENDOR_DIR" || exit 1
 
 if command -v shasum >/dev/null; then
     shasum -a 384 -c SHA384SUMS || exit 1

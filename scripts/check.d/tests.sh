@@ -2,7 +2,7 @@
 # Stage: tests — plain-bash tests always run; bats and python suites run
 # when present (bats is optional tooling).
 set -u
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 rc=0
 ran=0

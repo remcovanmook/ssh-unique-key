@@ -2,7 +2,7 @@
 # Stage: secrets — grep tracked files for accidentally committed credentials.
 # Scans only git-tracked files; vendored JS is included on purpose.
 set -u
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 rc=0
 

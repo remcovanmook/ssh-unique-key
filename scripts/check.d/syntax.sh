@@ -1,7 +1,7 @@
 #!/bin/bash
 # Stage: syntax — bash -n every shell script, py_compile every Python file.
 set -u
-cd "$REPO_ROOT"
+cd "$REPO_ROOT" || exit 1
 
 rc=0
 

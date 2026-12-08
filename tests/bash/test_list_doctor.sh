@@ -16,6 +16,7 @@ refute() { local what="$1"; shift; if "$@" >/dev/null 2>&1; then fail "$what"; f
 
 blob() { awk '{print $1" "$2}' "$1"; }
 sha() { printf '%s' "$1" | shasum -a 256 | awk '{print $1}'; }
+# shellcheck disable=SC2012  # only the mode column is read
 snapshot() { (cd "$STORE" && find . -path ./conn -prune -o -print | sort | while read -r f; do printf '%s %s\n' "$(ls -ld "$f" | awk '{print $1}')" "$f"; done; cat history.jsonl 2>/dev/null) | shasum | awk '{print $1}'; }
 
 N=0
@@ -33,19 +34,21 @@ add_host() {
     ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N.hk_$c"
     HKEY="$SANDBOX/$N.hk_$c.pub"
     HDIR="$STORE/host-uuid/$(sha "$(blob "$HKEY")")"
-    mkdir -p -m 700 "$HDIR"
+    (umask 077 && mkdir -p "$HDIR")
     echo "$1 $(blob "$HKEY")" > "$HDIR/known_host_keys"; : > "$HDIR/config"
     for name in "$@"; do ln -s "$HDIR" "$STORE/by-host/$name"; done
     ( source "$STORE/bin/_ssh-unique-key.inc.sh"; write_host_pin "$HDIR"; index_host_keys "$HDIR" )
 }
 add_login() {
-    mkdir -p -m 700 "$HDIR/$1"
+    (umask 077 && mkdir -p "$HDIR/$1")
     if [ -n "${3:-}" ]; then ssh-keygen -q -t "$2" -b "$3" -N "" -C "$1" -f "$HDIR/$1/identity"
     else ssh-keygen -q -t "$2" -N "" -C "$1" -f "$HDIR/$1/identity"; fi
 }
 doctor() { OUT=$(ssh-doctor </dev/null 2>&1); STATUS=$?; }
 list() { OUT=$(ssh-list "$@" </dev/null 2>&1); STATUS=$?; }
+# shellcheck disable=SC2329  # called through check/refute
 has_fail() { grep -q "\[FAIL\] .*$1" <<<"$OUT"; }
+# shellcheck disable=SC2329  # called through check/refute
 has_warn() { grep -q "\[warn\] .*$1" <<<"$OUT"; }
 
 # --- ssh-doctor -----------------------------------------------------------------
@@ -60,7 +63,7 @@ check "store untouched" [ "$(snapshot)" = "$before" ]
 
 new_case "doctor: broken pieces are failures, each with a fix"
 add_host a alpha.test; add_login root ed25519
-A_DIR="$HDIR"; A_KEY="$HKEY"
+A_DIR="$HDIR"
 add_host b beta.test; add_login root ed25519
 B_DIR="$HDIR"
 echo "* ssh-ed25519 AAAAstale" > "$A_DIR/known_hosts.pin"
@@ -138,7 +141,7 @@ add_host a alpha.test alias1.test alias2.test; add_login root ed25519; add_login
 A_DIR="$HDIR"
 ln -s "$HDIR" "$HDIR/$(basename "$HDIR")"
 add_host b beta.test
-mkdir -p -m 700 "$STORE/templates/yubi" "$HDIR/deploy"
+(umask 077 && mkdir -p "$STORE/templates/yubi" "$HDIR/deploy")
 ssh-keygen -q -t ed25519 -N "" -f "$STORE/templates/yubi/id_ed25519"
 ln -s "../../../templates/yubi/id_ed25519" "$HDIR/deploy/identity"
 ln -s "../../../templates/yubi/id_ed25519.pub" "$HDIR/deploy/identity.pub"
@@ -224,7 +227,7 @@ fi
 
 new_case "doctor: a link an older ssh-new left inside a hand-made entry"
 add_host a alpha.test; add_login root ed25519
-mkdir -p -m 700 "$STORE/by-host/hand.test/admin"
+(umask 077 && mkdir -p "$STORE/by-host/hand.test/admin")
 ln -s "$HDIR" "$STORE/by-host/hand.test/$(basename "$HDIR")"
 doctor
 check "still no failure" [ "$STATUS" -eq 0 ]

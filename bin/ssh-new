@@ -55,7 +55,7 @@ while [[ $# -gt 0 ]]; do
         --comment) [ "$#" -ge 2 ] || err "--comment needs a text."; COMMENT_TEXT="$2"; shift 2 ;;
         --no-comment) NO_COMMENT=1; shift ;;
         --key-comment) [ "$#" -ge 2 ] || err "--key-comment needs a text."; KEY_COMMENT="$2"; shift 2 ;;
-        -*|--*) err "Unknown option $1"; usage ;;
+        -*) err "Unknown option $1" ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
 done
@@ -150,7 +150,7 @@ if [ -z "$EXISTING" ] && [ -d "$UUID_DIR/$UUID" ]; then EXISTING="$UUID"; fi
 CANONICAL="$UUID_DIR/$UUID"
 
 # Connections before the host's own pin files exist are pinned to the scan.
-mkdir -p -m 700 "$BASE_DIR/tmp" || err "Cannot create $BASE_DIR/tmp."
+mkdir_private "$BASE_DIR/tmp" || err "Cannot create $BASE_DIR/tmp."
 SCAN_PIN=$(mktemp "$BASE_DIR/tmp/pin.XXXXXX") || err "Cannot create a temporary file."
 trap 'rm -f "$SCAN_PIN"' EXIT
 write_scan_pin "$SCAN_PIN" "$SCAN_KEYS" || err "Cannot write $SCAN_PIN."
@@ -193,7 +193,7 @@ if [ -d "$CANONICAL" ]; then
     fi
 else
     info "Creating new identity..."
-    mkdir -p -m 700 "$CANONICAL" || err "Cannot create $CANONICAL."
+    mkdir_private "$CANONICAL" || err "Cannot create $CANONICAL."
     { echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys" && chmod 644 "$CANONICAL/known_host_keys"; } ||
         err "Cannot write $CANONICAL/known_host_keys."
     log_event "create-identity" "$HOST_NAME" "UUID: $UUID"
@@ -203,7 +203,7 @@ json_event host host "$HOST_NAME" host_uuid "$UUID" %new "$NEW_HOST"
 
 # --- User Keys ---
 USER_DIR="$CANONICAL/$USER_NAME"
-mkdir -p -m 700 "$USER_DIR" || err "Cannot create $USER_DIR."
+mkdir_private "$USER_DIR" || err "Cannot create $USER_DIR."
 KEY_FILE="$USER_DIR/identity"
 KEY_SOURCE=existing
 

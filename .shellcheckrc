@@ -1,0 +1,6 @@
+# ShellCheck settings for this repository. No rule is disabled here: a
+# finding that is deliberate is disabled on its own line, with the reason.
+#
+# The "# shellcheck source=" paths are relative to the script that has them.
+source-path=SCRIPTDIR
+external-sources=true

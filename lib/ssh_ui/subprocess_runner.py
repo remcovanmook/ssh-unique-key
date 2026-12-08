@@ -20,6 +20,7 @@ def run_cli(name, *args, json_output=False, env=None, timeout=600):
     argv = [os.path.join(BIN_DIR, name), *[str(a) for a in args]]
     proc = subprocess.run(
         argv,
+        check=False,      # the caller reads returncode
         capture_output=True,
         text=True,
         env=env,

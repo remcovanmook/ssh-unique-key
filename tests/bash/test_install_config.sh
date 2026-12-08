@@ -62,7 +62,7 @@ check "ssh parses the resulting config" ssh -F "$CFG" -G probe.invalid
 refute "config uses %K in Include or IdentityFile" grep -qE '^[[:space:]]*(Include|IdentityFile).*%K' "$CFG"
 check "block is at the top" [ "$(head -1 "$CFG")" = "# --- SSH-UNIQUE-KEY START ---" ]
 check "pre-existing config kept" [ "$(setting keepme user)" = "someone" ]
-check "backup equals the original" cmp -s "$SANDBOX/$N/original" "$(ls "$CFG".sshuk-backup-* | head -1)"
+check "backup equals the original" cmp -s "$SANDBOX/$N/original" "$(find "$(dirname "$CFG")" -maxdepth 1 -name "$(basename "$CFG").sshuk-backup-*" | head -1)"
 check "an unprovisioned host is not pinned" [ "$(setting other.test stricthostkeychecking)" = "ask" ]
 echo "Port 2299" > "$STORE/config-top.d/ports"
 check "quoted config-top.d glob still expands" [ "$(setting other.test port)" = "2299" ]
@@ -74,7 +74,7 @@ install
 check "installer exit 0" [ "$STATUS" -eq 0 ]
 check "config unchanged" cmp -s "$CFG" "$SANDBOX/$N/first"
 check "exactly one block" [ "$(count 'SSH-UNIQUE-KEY START' "$CFG")" -eq 1 ]
-check "no second backup" [ "$(ls "$CFG".sshuk-backup-* | wc -l)" -eq 1 ]
+check "no second backup" [ "$(find "$(dirname "$CFG")" -maxdepth 1 -name "$(basename "$CFG").sshuk-backup-*" | wc -l)" -eq 1 ]
 
 new_case "old %K block is replaced and existing hosts are pinned"
 mkdir -p "$STORE"
@@ -90,7 +90,7 @@ check "text before the old block kept" grep -qx '# my notes' "$CFG"
 check "text after the old block kept" [ "$(setting keepme user)" = "someone" ]
 check "pin file generated" [ "$(awk '{print $1}' "$UUID_PATH/known_hosts.pin")" = "*" ]
 check "pin holds the stored host key" grep -qF -- "$(awk '{print $2}' "$SANDBOX/$N/hostkey.pub")" "$UUID_PATH/known_hosts.pin"
-check "pin files are private" [ "$(ls -l "$UUID_PATH/pinned.conf" | cut -c1-10)" = "-rw-------" ]
+check "pin files are private" [ -n "$(find "$UUID_PATH/pinned.conf" -prune -type f -perm 0600)" ]
 refute "trusted.conf (checking disabled) left behind" [ -e "$UUID_PATH/trusted.conf" ]
 check "host verifies strictly" grep -qxE 'yes|true' <<<"$(setting root@alpha.test stricthostkeychecking)"
 check "host verifies against its pin only" [ "$(setting root@alpha.test userknownhostsfile)" = "$UUID_PATH/known_hosts.pin" ]
@@ -169,7 +169,7 @@ check "no agent for a provisioned host" [ "$(setting root@alpha.test identityage
 check "only configured identities are offered" grep -qxE 'yes|true' <<<"$(setting root@alpha.test identitiesonly)"
 HASH=$(printf '%s' "$(awk '{print $1" "$2}' "$SANDBOX/$N/hostkey.pub")" | shasum -a 256 | awk '{print $1}')
 check "host key indexed under its sha256" [ "$(cd "$STORE/by-key/$HASH" && pwd -P)" = "$(cd "$UUID_PATH" && pwd -P)" ]
-check "index names are one 64-hex component" [ "$(ls "$STORE/by-key" | grep -cvE '^[0-9a-f]{64}$')" -eq 0 ]
+check "index names are one 64-hex component" [ "$(cd "$STORE/by-key" && find . -mindepth 1 -maxdepth 1 | grep -cvE '^\./[0-9a-f]{64}$')" -eq 0 ]
 refute "old base64-named index entry left behind" [ -e "$STORE/by-key/AAAAoldbase64" ]
 refute "helper linked onto PATH" [ -e "$HOME/bin/ssh-unique-key-conn" ]
 refute "include file linked onto PATH" [ -e "$HOME/bin/_ssh-unique-key.inc.sh" ]
@@ -198,7 +198,8 @@ PATH="/usr/bin:/bin:/usr/sbin:/sbin:$(dirname "$(command -v ssh)")" SHELL=/bin/z
 check "installer exit 0" [ "$STATUS" -eq 0 ]
 check "says ~/bin is not on PATH" grep -q "is not on your PATH" "$SANDBOX/$N/out"
 check "gives the exact line for the shell" grep -qF "export PATH=\"$HOME/bin:\$PATH\"" "$SANDBOX/$N/out"
-check "names the right file for zsh" grep -q "~/.zshrc" "$SANDBOX/$N/out"
+# shellcheck disable=SC2088  # the output names the file with a literal ~
+check "names the right file for zsh" grep -qF "~/.zshrc" "$SANDBOX/$N/out"
 check "runs the health check" grep -q "Health check (ssh-doctor)" "$SANDBOX/$N/out"
 check "lists next steps" grep -q "ssh-new user@host" "$SANDBOX/$N/out"
 refute "touched the shell's startup file" [ -e "$HOME/.zshrc" ]
@@ -347,7 +348,7 @@ new_case "index_host_keys reports a link it could not make"
 install
 add_host alpha.test
 chmod 500 "$STORE/by-key"
-( source "$STORE/bin/_ssh-unique-key.inc.sh"; rm -f "$KEY_DIR"/* 2>/dev/null; index_host_keys "$UUID_PATH" ) 2>/dev/null; st=$?
+( source "$STORE/bin/_ssh-unique-key.inc.sh"; rm -f "${KEY_DIR:?}"/* 2>/dev/null; index_host_keys "$UUID_PATH" ) 2>/dev/null; st=$?
 chmod 700 "$STORE/by-key"
 if [ "$(id -u)" -ne 0 ]; then
     check "non-zero when a link fails" [ "$st" -ne 0 ]

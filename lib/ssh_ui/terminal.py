@@ -18,7 +18,6 @@ import os
 
 from . import BIN_DIR, limits, pty_manager, validators, ws
 
-
 # Terminal sizes the UI can send; anything else is refused, not clamped.
 MAX_COLS = 1000
 MAX_ROWS = 1000
@@ -36,7 +35,7 @@ _TEMPLATE_ACTIONS = ("generate-sk", "generate-opk", "generate-keys")
 def _fields(obj, required, optional, what):
     """Refuse an object with a missing or an unexpected field."""
     if not isinstance(obj, dict):
-        raise ValueError(f"{what}: not an object")
+        raise ValueError(f"{what}: not an object")  # noqa: TRY004 -- every refused message raises ValueError, which the caller reports
     keys = set(obj)
     missing = required - keys
     if missing:
@@ -48,7 +47,7 @@ def _fields(obj, required, optional, what):
 
 def _string(value, what):
     if not isinstance(value, str):
-        raise ValueError(f"{what}: not a string")
+        raise ValueError(f"{what}: not a string")  # noqa: TRY004 -- every refused message raises ValueError, which the caller reports
     return value
 
 
@@ -104,7 +103,7 @@ def parse_message(raw):
     except json.JSONDecodeError:
         raise ValueError("invalid JSON") from None
     if not isinstance(msg, dict):
-        raise ValueError("message: not an object")
+        raise ValueError("message: not an object")  # noqa: TRY004 -- every refused message raises ValueError, which the caller reports
     op = msg.get("op")
     if op == "spawn":
         _fields(msg, {"op", "cmd", "args"}, set(), "spawn")

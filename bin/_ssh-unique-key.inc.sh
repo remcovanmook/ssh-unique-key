@@ -79,8 +79,12 @@ log_event() {
     debug "Logged event: $ACTION $TARGET"
 }
 
+# mkdir_private DIR... — mkdir -p, with every directory it creates private
+# (700). `mkdir -p -m 700 a/b` would give that mode to b only.
+mkdir_private() { (umask 077 && mkdir -p -- "$@"); }
+
 ensure_base_dirs() {
-    mkdir -p -m 700 "$BASE_DIR" "$UUID_DIR" "$KEY_DIR" "$HOST_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR" ||
+    mkdir_private "$BASE_DIR" "$UUID_DIR" "$KEY_DIR" "$HOST_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR" ||
         err "Cannot create the key store in $BASE_DIR."
     require_schema
     if [ ! -f "$LOG_FILE" ]; then
@@ -178,7 +182,7 @@ stored_host_keys() {
 index_host_keys() {
     local dir="$1" type b64 rc=0
     [ -s "$dir/known_host_keys" ] || return 1
-    mkdir -p -m 700 "$KEY_DIR" || return 1
+    mkdir_private "$KEY_DIR" || return 1
     # Read from a redirect, not a pipe: a failed link must reach rc.
     while read -r type b64; do
         [ -n "$type" ] || continue
@@ -338,7 +342,7 @@ scan_host_keys() {
     helper="$BASE_DIR/bin/ssh-unique-key-conn"
     [ -x "$helper" ] || helper="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ssh-unique-key-conn"
     [ -x "$helper" ] || return 1
-    mkdir -p -m 700 "$BASE_DIR/tmp" || return 1
+    mkdir_private "$BASE_DIR/tmp" || return 1
     out=$(mktemp "$BASE_DIR/tmp/scan.XXXXXX") || return 1
     debug "Scanning $name through ${proxy:+its $proxy}${proxy:-ssh (legacy algorithms)}..."
     local algs="ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512"
@@ -381,6 +385,7 @@ check_key_auth_support() {
         -o UserKnownHostsFile="$2" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes \
         -o ControlMaster=no -o ControlPath=none -- "$HOST" true 2>&1 </dev/null || true)
     SERVER_SIG_ALGS=$(printf '%s\n' "$OUTPUT" | sed -n 's/.*server-sig-algs=<\([a-zA-Z0-9@.,_-]*\)>.*/\1/p' | head -1)
+    # shellcheck disable=SC2034  # used by the commands that source this file
     SERVER_AUTH_METHODS=$(printf '%s\n' "$OUTPUT" | sed -n 's/.*Authentications that can continue: *\([a-z,-]*\).*/\1/p' | head -1)
     # Only the server's list of methods counts: verbose output mentions
     # "publickey" elsewhere too (e.g. the publickey-hostbound extension).
@@ -431,7 +436,7 @@ check_cert_validity() {
     if [ -z "$VALIDITY_LINE" ]; then return 1; fi
     
     local EXPIRY_STR
-    EXPIRY_STR=$(echo "$VALIDITY_LINE" | sed 's/.*to //')
+    EXPIRY_STR=${VALIDITY_LINE##*to }
     local EXPIRY_EPOCH
     local CURRENT_EPOCH
     CURRENT_EPOCH=$(date +%s)
@@ -474,7 +479,9 @@ json_wrap() {
         # This is the child: fd 3 is the JSON stream, fd 4 the error channel.
         # Commands this one runs are not children of the wrapper.
         unset SSHUK_JSON_CHILD
-        _JSON_CHILD=1; JSON=1
+        _JSON_CHILD=1
+        # shellcheck disable=SC2034  # used by the commands that source this file
+        JSON=1
         return 0
     fi
     local a
@@ -600,6 +607,7 @@ key_info() {
     KI_FP=$(printf '%s\n' "$line" | awk '{print $2}')
     case "$KI_FP" in SHA256:?*) ;; *) return 1 ;; esac
     type=$(printf '%s\n' "$line" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p')
+    # shellcheck disable=SC2034  # used by the commands that source this file
     case "$type" in
         # Post-quantum hybrid: ML-DSA-44 and Ed25519 in one key (OpenSSH 10.6+).
         MLDSA87-P384) KI_FAMILY="mldsa87-p384"; KI_RANK=55; KI_LABEL="mldsa87-p384" ;;
@@ -783,14 +791,17 @@ convert_old_notice() {
 # only, so nothing is ever interpolated into a remote command.
 #
 # REMOTE_ADD: stdin = one authorized_keys line. Idempotent.
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016  # expanded by the remote sh, never here
+# shellcheck disable=SC2034  # used by the commands that source this file
 REMOTE_ADD='umask 077; d="$HOME/.ssh"; f="$d/authorized_keys"; mkdir -p "$d" || exit 2; IFS= read -r k; [ -n "$k" ] || exit 2; touch "$f" || exit 2; if grep -qxF -- "$k" "$f"; then exit 0; fi; if [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then echo >> "$f" || exit 2; fi; printf "%s\n" "$k" >> "$f" || exit 2'
 # REMOTE_REMOVE: stdin line 1 = "<type> <base64>" to remove, line 2 = one that
 # MUST still be present afterwards. Exits 3 and changes nothing if the result
 # would not contain the key to keep.
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016  # expanded by the remote sh, never here
+# shellcheck disable=SC2034  # used by the commands that source this file
 REMOTE_REMOVE='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r old; IFS= read -r keep; [ -n "$old" ] || exit 2; [ -n "$keep" ] || exit 2; [ -f "$f" ] || exit 2; t="$f.rotate.$$"; grep -vF -- "$old" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; grep -qF -- "$keep" "$t" || { rm -f "$t"; exit 3; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'
 # REMOTE_DEL: stdin = "<type> <base64>" to remove. Exits 0 when the key is gone
 # (or was not there), 2 on failure.
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016  # expanded by the remote sh, never here
+# shellcheck disable=SC2034  # used by the commands that source this file
 REMOTE_DEL='umask 077; f="$HOME/.ssh/authorized_keys"; IFS= read -r k; [ -n "$k" ] || exit 2; [ -f "$f" ] || exit 0; grep -qF -- "$k" "$f" || exit 0; t="$f.del.$$"; grep -vF -- "$k" "$f" > "$t"; [ "$?" -le 1 ] || { rm -f "$t"; exit 2; }; if [ -L "$f" ]; then cat "$t" > "$f" && rm -f "$t"; else mv -f "$t" "$f"; fi'

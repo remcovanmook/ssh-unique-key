@@ -33,7 +33,7 @@ ssh-keygen -q -t ed25519 -N "" -f "$S/hk_ed"
 ssh-keygen -q -t ecdsa -N "" -f "$S/hk_ec"
 ssh-keygen -q -t ed25519 -N "" -f "$S/hk_other"
 PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
-mkdir -p -m 700 "$S/remote/.ssh"
+(umask 077 && mkdir -p "$S/remote/.ssh")
 { cat "$ID.pub"; cat "$GUARD_KEY.pub"; } > "$S/remote/.ssh/authorized_keys"
 chmod 600 "$S/remote/.ssh/authorized_keys"
 
@@ -61,7 +61,7 @@ provision() {
     local d f
     rm -rf "$K/host-uuid"/* "$K/by-host"/* "$K/by-key"/* "$K/rehost.journal"
     d="$K/host-uuid/$(sha "$(blob "$1")")"
-    mkdir -p -m 700 "$d/$ME"
+    (umask 077 && mkdir -p "$d/$ME")
     : > "$d/known_host_keys"
     for f in "$@"; do echo "a.test $(blob "$f")" >> "$d/known_host_keys"; done
     : > "$d/config"
@@ -71,6 +71,7 @@ provision() {
     DIR="$d"
 }
 snapshot() { (cd "$K" && find host-uuid by-host by-key -print0 | sort -z | xargs -0 ls -ld 2>/dev/null | awk '{print $1, $NF}'; cat host-uuid/*/known_host_keys) | shasum | awk '{print $1}'; }
+# shellcheck disable=SC2329  # called through check/refute
 logs_in() {
     ssh -F "$HOME/.ssh/config" -o BatchMode=yes -o ConnectTimeout=5 "$ME@a.test" 'echo LOGGED-IN' 2>/dev/null </dev/null | grep -q '^LOGGED-IN'
 }

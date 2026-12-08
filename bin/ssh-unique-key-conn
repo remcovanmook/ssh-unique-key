@@ -68,7 +68,7 @@ key_hash() {
     fi
 }
 
-clear_conn() { rm -rf "$CONN/$1" "$CONN/$1.a" "$CONN/$1.k" 2>/dev/null; }
+clear_conn() { rm -rf "${CONN:?}/${1:?}" "$CONN/$1.a" "$CONN/$1.k" 2>/dev/null; }
 
 # fill_slot N FILE — slot N is FILE, with its .pub and -cert.pub alongside so
 # ssh can offer the public key without unlocking the private one.
@@ -84,7 +84,7 @@ fill_slot() {
 # (that file is then simply not put in a slot).
 expand_identity() {
     local p="$1"
-    case "$p" in "~/"*) p="$HOME_DIR/${p#\~/}" ;; "~") p="$HOME_DIR" ;; esac
+    case "$p" in \~/*) p="$HOME_DIR/${p#\~/}" ;; \~) p="$HOME_DIR" ;; esac
     p=${p//%%/$'\001'}
     p=${p//%d/$HOME_DIR}
     p=${p//%u/$LOCAL_USER}
@@ -101,7 +101,7 @@ case "${1:-}" in
 reset)
     conn="${2:-}"
     is_hex "$conn" || exit 0
-    [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
+    [ -d "$CONN" ] || mkdir -p "$CONN" 2>/dev/null || exit 0
     clear_conn "$conn"
     rm -f "$CONN/$conn.e" 2>/dev/null
     # Note a running agent now: once ssh applies our IdentityAgent line it
@@ -117,7 +117,7 @@ known)
     # ORDER and ADDRESS invocations carry no key to judge.
     [ "$reason" = "HOSTNAME" ] || exit 0
     is_hex "$conn" && is_b64 "$key" && is_type "$type" && is_lookup_host "$lookup" || exit 0
-    [ -d "$CONN" ] || mkdir -p -m 700 "$CONN" 2>/dev/null || exit 0
+    [ -d "$CONN" ] || mkdir -p "$CONN" 2>/dev/null || exit 0
     clear_conn "$conn"
     is_user "$ruser" || ruser=""
 
@@ -215,7 +215,7 @@ known)
     case "$v" in
         none) sock="" ;;
         /*) sock="$v" ;;
-        '~/'*) sock="$HOME_DIR/${v#\~/}" ;;
+        \~/*) sock="$HOME_DIR/${v#\~/}" ;;
         *) [ -L "$CONN/$conn.e" ] && sock=$(readlink "$CONN/$conn.e") ;;
     esac
     # A unix socket path must fit in sockaddr_un (about 104 bytes).

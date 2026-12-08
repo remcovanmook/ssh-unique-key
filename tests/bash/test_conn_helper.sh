@@ -25,10 +25,13 @@ new_case() {
     HELPER="$K/bin/ssh-unique-key-conn"
     unset SSH_AUTH_SOCK
 }
+# Set by add_host through eval.
+DIR_a="" KEY_a="" KEY_b=""
 # add_host LETTER NAME... — a provisioned host with one ed25519 host key.
 add_host() {
     local l="$1"; shift
-    local dir="$K/host-uuid/$(printf '%064d' 0 | tr 0 "$l")" name
+    local dir name
+    dir="$K/host-uuid/$(printf '%064d' 0 | tr 0 "$l")"
     mkdir -p "$dir/root"
     ssh-keygen -q -t ed25519 -N "" -f "$dir/root/identity"
     ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/hostkey_$l"
@@ -39,6 +42,7 @@ add_host() {
     eval "KEY_$l=\$(awk '{print \$2}' \"\$SANDBOX/\$N/hostkey_$l.pub\")"
 }
 known() { OUT=$("$HELPER" known "$@" 2>&1); STATUS=$?; }
+# shellcheck disable=SC2329  # called through check/refute
 points_to() { [ "$(cd "$1" 2>/dev/null && pwd -P)" = "$(cd "$2" && pwd -P)" ]; }
 make_socket() { python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$1"; }
 

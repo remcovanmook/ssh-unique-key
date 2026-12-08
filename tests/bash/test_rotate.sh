@@ -29,7 +29,9 @@ refute() {
 blob() { awk 'NR==1 {print $1" "$2}' "$1"; }
 fp() { ssh-keygen -l -f "$1" | awk '{print $2}'; }
 keytype() { ssh-keygen -l -f "$1" | sed -n 's/.*(\([A-Z0-9-]*\))$/\1/p'; }
+# shellcheck disable=SC2329  # called through check/refute
 remote_has() { grep -qF -- "$(blob "$1")" "$FAKE_REMOTE/home/.ssh/authorized_keys"; }
+# shellcheck disable=SC2329  # called through check/refute
 pair_matches() { [ "$(ssh-keygen -y -f "$1" | awk '{print $1" "$2}')" = "$(blob "$1.pub")" ]; }
 
 N=0
@@ -90,7 +92,7 @@ check "each key on its own line" [ "$(wc -l < "$FAKE_REMOTE/home/.ssh/authorized
 refute "identity.next left behind" [ -e "$ID.next" ]
 refute "lock left behind" [ -e "$(dirname "$ID")/.rotate.lock" ]
 check "key comment preserved" grep -q "root@test" "$ID.pub"
-check "private key is 0600" [ "$(ls -l "$ID" | cut -c1-10)" = "-rw-------" ]
+check "private key is 0600" [ -n "$(find "$ID" -prune -type f -perm 0600)" ]
 check "history entry written" grep -qF '"action":"rotate-key","target":"root@alpha.test","details":"rsa-2048 -> ed25519' "$STORE/history.jsonl"
 # (-G lines are the local option-support check, not connections.)
 refute "an unpinned connection was made" grep -v -e "StrictHostKeyChecking=yes" -e " -G " "$FAKE_REMOTE/log"
@@ -229,7 +231,7 @@ check "identity.next kept" [ -f "$ID.next" ]
 new_case "interrupted local swap is completed"
 add_host alpha.test a; add_user root ed25519
 ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N/new"
-echo "$(cat "$SANDBOX/$N/new.pub")" > "$FAKE_REMOTE/home/.ssh/authorized_keys"
+cat "$SANDBOX/$N/new.pub" > "$FAKE_REMOTE/home/.ssh/authorized_keys"
 mv "$SANDBOX/$N/new" "$ID"                      # private renamed ...
 cp "$SANDBOX/$N/new.pub" "$ID.next.pub"         # ... crash before the public one
 run --upgrade root@alpha.test

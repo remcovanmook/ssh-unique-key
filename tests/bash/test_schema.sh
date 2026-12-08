@@ -32,7 +32,7 @@ new_home() { # a home with the commands installed and an empty store
 add_host() { # NAME — a provisioned host with one login (root)
     ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/$N.hk"
     HDIR="$K/host-uuid/$(sha "$(blob "$SANDBOX/$N.hk.pub")")"
-    mkdir -p -m 700 "$HDIR/root"; chmod 700 "$HDIR"
+    (umask 077 && mkdir -p "$HDIR/root"); chmod 700 "$HDIR"
     echo "$1 $(blob "$SANDBOX/$N.hk.pub")" > "$HDIR/known_host_keys"; : > "$HDIR/config"
     ssh-keygen -q -t ed25519 -N "" -C root -f "$HDIR/root/identity"
     ln -s "$HDIR" "$K/by-host/$1"
@@ -118,7 +118,7 @@ new_home "doctor: things that must not be in a store"
 add_host alpha.test
 ln -s /tmp "$K/by-host/evil.test"
 mkdir -p "$SANDBOX/elsewhere.$N"; ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/elsewhere.$N/id"
-mkdir -p -m 700 "$HDIR/sneaky"; ln -s "$SANDBOX/elsewhere.$N/id" "$HDIR/sneaky/identity"
+(umask 077 && mkdir -p "$HDIR/sneaky"); ln -s "$SANDBOX/elsewhere.$N/id" "$HDIR/sneaky/identity"
 echo "this is not a key" >> "$HDIR/known_host_keys"
 doctor
 check "a failure" [ "$STATUS" -ne 0 ]

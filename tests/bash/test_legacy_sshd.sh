@@ -16,7 +16,7 @@ for c in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /opt/homebrew/sbin/sshd
 done
 [ -n "$SSHD" ] || { echo "  [SKIP] no sshd binary found"; exit 0; }
 for need in "kex diffie-hellman-group14-sha1" "cipher aes128-cbc" "key-sig ssh-rsa"; do
-    set -- $need
+    read -r -a parts <<< "$need"; set -- "${parts[@]}"
     ssh -Q "$1" 2>/dev/null | grep -qx "$2" || { echo "  [SKIP] this ssh has no $2"; exit 0; }
 done
 S=$(mktemp -d /tmp/sshuk-l.XXXXXX)
@@ -35,7 +35,7 @@ K="$HOME/.ssh/unique_keys"
 "$REPO_ROOT/install.sh" >/dev/null 2>&1 || { echo "  FAIL install"; exit 1; }
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 ssh-keygen -q -t rsa -b 2048 -N "" -f "$S/hk"
-mkdir -p -m 700 "$S/remote/.ssh"
+(umask 077 && mkdir -p "$S/remote/.ssh")
 started=0
 for extra in "PerSourcePenalties no" ""; do
     cat > "$S/sshd.conf" <<EOF

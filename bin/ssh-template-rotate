@@ -275,7 +275,7 @@ info "Rotated $NAME: ${#LOGINS[@]} login(s) now use the new key."
 if [ -n "$PARTIAL" ]; then
     warn "The old key could not be removed from:$PARTIAL"
     json_result false template "$NAME" @logins "$(login_list)" @keys "$(printf '%s\n' "${KEYS[@]}")" \
-        @partial "$(printf '%s\n' $PARTIAL)" error "The old key could not be removed from:$PARTIAL" %exit 3
+        @partial "$(tr ' ' '\n' <<< "${PARTIAL# }")" error "The old key could not be removed from:$PARTIAL" %exit 3
     exit 3
 fi
 json_result true template "$NAME" @logins "$(login_list)" @keys "$(printf '%s\n' "${KEYS[@]}")"

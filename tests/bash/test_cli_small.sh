@@ -20,7 +20,7 @@ K="$HOME/.ssh/unique_keys"
 "$REPO_ROOT/install.sh" >/dev/null 2>&1 || { echo "  FAIL install"; exit 1; }
 ssh-keygen -q -t ed25519 -N "" -f "$SANDBOX/hk"
 D="$K/host-uuid/$(printf '%s' "$(awk '{print $1" "$2}' "$SANDBOX/hk.pub")" | shasum -a 256 | awk '{print $1}')"
-mkdir -p -m 700 "$D/root"; ssh-keygen -q -t ed25519 -N "" -f "$D/root/identity"
+(umask 077 && mkdir -p "$D/root"); ssh-keygen -q -t ed25519 -N "" -f "$D/root/identity"
 echo "alpha.test $(awk '{print $1" "$2}' "$SANDBOX/hk.pub")" > "$D/known_host_keys"; : > "$D/config"
 ln -s "$D" "$K/by-host/alpha.test"
 ( source "$K/bin/_ssh-unique-key.inc.sh"; write_host_pin "$D"; index_host_keys "$D" )
@@ -156,6 +156,7 @@ check "a multi-line notice is refused" [ ! -e "$D/notice.txt" ]
 CASE="hostile CLI input is refused before anything happens"
 MARK="$SANDBOX/injected"
 before=$(cd "$K" && find . | sort | shasum)
+# shellcheck disable=SC2016  # the $(...) must reach the command unexpanded
 for arg in 'root@$(touch '"$MARK"')' '$(touch '"$MARK"')@host' 'root@host;touch '"$MARK" \
            '-oProxyCommand=touch '"$MARK" 'root@-oProxyCommand=x' 'root@../../etc' 'ro ot@host' $'root@host\nx'; do
     out=$(ssh-new --no-connect "$arg" 2>&1 </dev/null); st=$?
@@ -165,8 +166,10 @@ for arg in 'root@$(touch '"$MARK"')' '$(touch '"$MARK"')@host' 'root@host;touch 
 done
 out=$(ssh-new --no-connect --template '../../x' root@alpha.test 2>&1 </dev/null)
 check "ssh-new refuses a path-like template name" [ "$?" -ne 0 ]
+# shellcheck disable=SC2016  # the $(...) must reach the command unexpanded
 out=$(ssh-new --no-connect --key-comment 'a$(touch '"$MARK"')' root@alpha.test 2>&1 </dev/null)
 check "ssh-new refuses a key comment with shell syntax" [ "$?" -ne 0 ]
+# shellcheck disable=SC2016  # the $(...) must reach the command unexpanded
 for name in '../escape' '../../x' 'a/b' '-x' '..' 'x$(touch '"$MARK"')'; do
     out=$(ssh-template create "$name" 2>&1 </dev/null); st=$?
     check "ssh-template refuses: $name" [ "$st" -ne 0 ]
@@ -208,16 +211,16 @@ check "ssh-list -v runs (verbose), not version" [ "$st" -eq 0 ]
 refute "ssh-list -v runs (verbose), not version" grep -q "ssh-unique-key version" <<<"$out"
 
 CASE="ssh-new refuses a name that is a hand-made entry, before scanning"
-mkdir -p -m 700 "$K/by-host/hand.test/admin"
+(umask 077 && mkdir -p "$K/by-host/hand.test/admin")
 ssh-keygen -q -t ed25519 -N "" -f "$K/by-host/hand.test/admin/identity"
-hosts_before=$(ls "$K/host-uuid" | sort)
+hosts_before=$(printf '%s\n' "$K"/host-uuid/*)
 export FAKE_SCAN="$SANDBOX/scan"; : > "$FAKE_SCAN"
 out=$(PATH="$REPO_ROOT/tests/bash/stubs-keyscan:$PATH" ssh-new --no-connect admin@hand.test 2>&1 </dev/null); st=$?
 check "refused" [ "$st" -ne 0 ]
 check "says it is a hand-made entry and how to proceed" grep -q "made by hand" <<<"$out"
 check "says it is a hand-made entry and how to proceed" grep -q "mv '" <<<"$out"
 refute "scanned the host" [ -s "$FAKE_SCAN.args" ]
-check "no new host" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
+check "no new host" [ "$(printf '%s\n' "$K"/host-uuid/*)" = "$hosts_before" ]
 check "the hand-made entry is untouched" [ -d "$K/by-host/hand.test" ]
 check "the hand-made entry is untouched" [ ! -L "$K/by-host/hand.test" ]
 check "the hand-made entry is untouched" [ "$(ls "$K/by-host/hand.test")" = "admin" ]
@@ -250,7 +253,7 @@ for bad in nothere.test "root@alpha.test" "../alpha.test" "-oProxyCommand=x"; do
     out=$(ssh-del --yes --name "$bad" 2>&1 </dev/null); st=$?
     check "refuses '$bad'" [ "$st" -ne 0 ]
 done
-mkdir -p -m 700 "$K/by-host/hand.test/admin"
+(umask 077 && mkdir -p "$K/by-host/hand.test/admin")
 out=$(ssh-del --yes --name hand.test 2>&1 </dev/null); st=$?
 check "refuses a hand-made entry" [ "$st" -ne 0 ]
 check "refuses a hand-made entry" [ -d "$K/by-host/hand.test/admin" ]
@@ -315,8 +318,8 @@ refute "no temporary folder left" ls -d "$T/half"/.gen.*
 
 CASE="ssh-template --json list"
 ssh-template create plain >/dev/null 2>&1 </dev/null
-mkdir -p -m 700 "$T/opkt"; echo opk > "$T/opkt/.type"; echo https://issuer.test > "$T/opkt/.issuer"
-mkdir -p -m 700 "$T/hw"; : > "$T/hw/id_ed25519_sk"
+(umask 077 && mkdir -p "$T/opkt"); echo opk > "$T/opkt/.type"; echo https://issuer.test > "$T/opkt/.issuer"
+(umask 077 && mkdir -p "$T/hw"); : > "$T/hw/id_ed25519_sk"
 out=$(ssh-template --json list 2>/dev/null </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
 check "every template, with its type" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); t={x["name"]:x for x in r["templates"]}; assert r["ok"] and r["action"]=="template-list", r; assert t["plain"]["type"]=="standard" and t["opkt"]["type"]=="opk" and t["opkt"]["issuer"]=="https://issuer.test" and t["hw"]["type"]=="hardware", t' "$out"
@@ -331,7 +334,7 @@ check "says what is missing" grep -q -- "--template needs a name" <<<"$out"
 refute "no bash error" grep -q "unbound variable" <<<"$out"
 
 CASE="ssh-template remove: refused while logins use the template"
-mkdir -p -m 700 "$D/ci"
+(umask 077 && mkdir -p "$D/ci")
 ln -s "../../../templates/fleet/id_ed25519" "$D/ci/identity"
 ln -s "../../../templates/fleet/id_ed25519.pub" "$D/ci/identity.pub"
 out=$(ssh-template --yes remove fleet 2>&1 </dev/null); st=$?
