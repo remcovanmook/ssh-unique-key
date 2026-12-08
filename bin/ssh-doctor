@@ -264,6 +264,13 @@ else
                     elif [ "$KI_RANK" -lt 50 ]; then
                         N_PRE_PQ=$((N_PRE_PQ + 1))
                     fi
+                    # A key type one of this machine's ssh clients cannot load:
+                    # that ssh skips the key and falls back to a password.
+                    if ! ssh_has_key_type "$(awk 'NR == 1 {print $1}' "$id.pub")"; then
+                        by=$(key_type_unusable_by "$id.pub" | tr '\n' ' ')
+                        [ -z "$by" ] || warnc "$user@$label: $KI_LABEL key, which ${by% } cannot load (that ssh asks for a password instead)" \
+                            "ssh-user-rotate $user@$label moves it to a type every ssh here can use"
+                    fi
                 fi
             fi
             if [ -e "$ud/identity.next" ] || [ -e "$ud/.rotate.lock" ]; then

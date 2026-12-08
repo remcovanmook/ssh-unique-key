@@ -39,13 +39,20 @@ Usage: ssh-user-rotate [options] <user@host>     rotate one identity
 
 Each identity gets a new key of the strongest type the host accepts
 (mldsa44-ed25519 > ecdsa-384 > ed25519 > ecdsa-256 > rsa-4096, OpenSSH's
-own order). A rotation never moves to a weaker type. mldsa44-ed25519 is a post-quantum hybrid (ML-DSA-44 plus
-Ed25519); it is used only when both this machine's OpenSSH and the server
-support it.
+own order). A rotation never moves to a weaker type unless you name one with
+--type. mldsa44-ed25519 is a post-quantum hybrid (ML-DSA-44 plus Ed25519).
+
+Only key types that every ssh on this machine can load are used: each ssh on
+PATH and /usr/bin/ssh, or the colon-separated list in SSHUK_SSH_CLIENTS. A key
+one of them cannot load (e.g. a post-quantum key and an older system ssh) is
+replaced by the strongest type all of them can use, even if that is weaker.
 Template-linked identities (hardware keys, OpenPubKey) are skipped.
 
 Options:
   --upgrade            Only rotate identities that would move to a stronger type
+                       (or that have a key some local ssh cannot load)
+  --type <type>        Move to exactly this type, weaker ones included:
+                       mldsa44-ed25519, ecdsa-384, ed25519, ecdsa-256, rsa
   --older-than <days>  Only rotate identities whose key is older than <days>
   --dry-run            Show what would happen; change nothing
   --yes                Do not ask before rotating several identities
@@ -65,7 +72,7 @@ MARKER="ssh-unique-key-rotation-ok"
 RC_ROTATED=0; RC_FAILED=1; RC_PARTIAL=3; RC_SKIPPED=10; RC_PLANNED=11
 
 # --- Options --------------------------------------------------------------
-MODE=""; HOST_ARG=""; UPGRADE=0; OLDER_THAN=""; DRY_RUN=0; JSON=0; ASSUME_YES=0
+MODE=""; HOST_ARG=""; UPGRADE=0; TYPE=""; OLDER_THAN=""; DRY_RUN=0; JSON=0; ASSUME_YES=0
 POSITIONAL=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -75,6 +82,7 @@ while [ "$#" -gt 0 ]; do
         --all) MODE="all"; shift ;;
         --host) [ "$#" -ge 2 ] || usage 1; MODE="host"; HOST_ARG="$2"; shift 2 ;;
         --upgrade) UPGRADE=1; shift ;;
+        --type) [ "$#" -ge 2 ] || usage 1; TYPE="$2"; shift 2 ;;
         --older-than) [ "$#" -ge 2 ] || usage 1; OLDER_THAN="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
@@ -86,6 +94,13 @@ done
 require_schema           # the store must be in the layout this version writes
 if [ -n "$OLDER_THAN" ] && ! is_valid_days "$OLDER_THAN"; then
     err "--older-than takes a whole number of days."
+fi
+case "$TYPE" in
+    ""|mldsa44-ed25519|ecdsa-384|ed25519|ecdsa-256|rsa) ;;
+    *) err "--type takes one of: mldsa44-ed25519, ecdsa-384, ed25519, ecdsa-256, rsa." ;;
+esac
+if [ -n "$TYPE" ] && [ "$UPGRADE" -eq 1 ]; then
+    err "--type and --upgrade do not go together."
 fi
 
 # --- Output ---------------------------------------------------------------
@@ -123,8 +138,16 @@ keygen_args() {
         *) return 1 ;;
     esac
 }
-# Can this machine's OpenSSH make and use keys of TYPE (an ssh -Q key name)?
-local_supports() { ssh_has_key_type "$1"; }
+# family_qname FAMILY -> the `ssh -Q key` name of that key type.
+family_qname() {
+    case "$1" in
+        mldsa44-ed25519) echo ssh-mldsa44-ed25519 ;; ed25519) echo ssh-ed25519 ;;
+        ecdsa-256|ecdsa-384|ecdsa-521) echo "ecdsa-sha2-nistp${1#ecdsa-}" ;;
+        rsa) echo ssh-rsa ;; *) return 1 ;;
+    esac
+}
+# Can every ssh on this machine use keys of FAMILY? (local_ssh_clients)
+local_supports() { local q; q=$(family_qname "$1") && ssh_has_key_type "$q"; }
 ssh_config_args          # sets SSH_CFG (-F when $HOME is not the account's home)
 new_key_label() {
     case "$1" in rsa) echo "rsa-4096" ;; *) echo "$1" ;; esac
@@ -229,11 +252,27 @@ acquire_lock() {
 # accepted exactly this key. ssh may also offer other identities from the
 # user's config (including the old key), so a zero exit alone proves
 # nothing; the accepted key's fingerprint must match. Parsing is fail-closed.
+# ssh_for KEY -> an ssh on this machine that can load KEY's type: plain `ssh`
+# when it can, else the first other client that can. A key some local ssh
+# cannot load (the reason to rotate it) can still log in to be replaced.
+ssh_for() {
+    local t c
+    t=$(awk 'NR == 1 {print $1}' "$1.pub" 2>/dev/null)
+    if [ -z "$t" ] || ssh -Q key 2>/dev/null | grep -qxF -- "$t"; then
+        echo ssh; return 0
+    fi
+    while IFS= read -r c; do
+        [ -x "$c" ] || continue
+        "$c" -Q key 2>/dev/null | grep -qxF -- "$t" && { printf '%s\n' "$c"; return 0; }
+    done < <({ type -ap ssh; echo /usr/bin/ssh; local_ssh_clients; } | awk '!seen[$0]++')
+    echo ssh
+}
+
 login_ok() {
     local fp out
     key_info "$2" || return 1
     fp="$KI_FP"
-    out=$(ssh -v "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "echo $MARKER" \
+    out=$("$(ssh_for "$1")" -v "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "echo $MARKER" \
         2>"$WORK_DIR/verify.err" </dev/null) || return 1
     printf '%s\n' "$out" | grep -qxF -- "$MARKER" || return 1
     awk -v fp="$fp" '/Server accepts key:/ { for (i = 1; i <= NF; i++) if ($i == fp) ok = 1 }
@@ -243,14 +282,14 @@ login_ok() {
 
 # remote_add AUTH_KEY PUBFILE
 remote_add() {
-    ssh "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_ADD'" \
+    "$(ssh_for "$1")" "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_ADD'" \
         < "$2" >/dev/null
 }
 
 # remote_remove AUTH_KEY REMOVE_BLOB KEEP_BLOB
 remote_remove() {
     printf '%s\n%s\n' "$2" "$3" |
-        ssh "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_REMOVE'" >/dev/null
+        "$(ssh_for "$1")" "${SSH_BASE[@]}" -i "$1" -- "$TARGET" "exec sh -c '$REMOTE_REMOVE'" >/dev/null
 }
 
 # Remove the old key remotely (authenticating with the new one), then swap
@@ -346,9 +385,7 @@ rotate_one() {
     ALGS=$(printf '%s\n' "$PROBE" | sed -n 's/.*server-sig-algs=<\([^>]*\)>.*/\1/p' | head -1)
     if [ -n "$ALGS" ]; then
         # Post-quantum hybrid first, when both ends support it.
-        case ",$ALGS," in *,ssh-mldsa44-ed25519,*)
-            local_supports ssh-mldsa44-ed25519 && SUPPORTED="$SUPPORTED mldsa44-ed25519" ;;
-        esac
+        case ",$ALGS," in *,ssh-mldsa44-ed25519,*) SUPPORTED="$SUPPORTED mldsa44-ed25519" ;; esac
         # Then OpenSSH's order: P-384 above Ed25519, P-256 below it.
         case ",$ALGS," in *,ecdsa-sha2-nistp384,*) SUPPORTED="$SUPPORTED ecdsa-384" ;; esac
         case ",$ALGS," in *,ssh-ed25519,*) SUPPORTED="$SUPPORTED ed25519" ;; esac
@@ -367,21 +404,32 @@ rotate_one() {
     fi
     debug "[$TARGET] host accepts:$SUPPORTED"
 
-    # Candidates, strongest first. Never weaker than the current key; with
-    # --upgrade, strictly stronger. The current family is the last resort
-    # because it demonstrably works today.
-    local CANDIDATES="" r
+    # Candidates, strongest first: types the host accepts that every local
+    # ssh can load. Never weaker than the current key (with --upgrade,
+    # strictly stronger), except that a current key some local ssh cannot
+    # load sets no floor. The current family is the last resort because it
+    # demonstrably works today, if every local ssh can use it.
+    local CANDIDATES="" r FLOOR="$CUR_RANK"
+    local_supports "$CUR_FAMILY" || FLOOR=-1
     case "$CUR_FAMILY" in mldsa44-ed25519|ed25519|ecdsa-256|ecdsa-384|ecdsa-521|rsa)
         case " $SUPPORTED " in *" $CUR_FAMILY "*) ;; *) SUPPORTED="$SUPPORTED $CUR_FAMILY" ;; esac ;;
     esac
-    for t in $SUPPORTED; do
-        r=$(new_key_rank "$t")
-        if [ "$UPGRADE" -eq 1 ]; then
-            [ "$r" -gt "$CUR_RANK" ] && CANDIDATES="$CANDIDATES $t"
-        else
-            [ "$r" -ge "$CUR_RANK" ] && CANDIDATES="$CANDIDATES $t"
-        fi
-    done
+    if [ -n "$TYPE" ]; then
+        case " $SUPPORTED " in *" $TYPE "*) ;; *) finish failed "the host does not accept $TYPE keys; nothing changed" ;; esac
+        local_supports "$TYPE" ||
+            finish failed "not every ssh on this machine can use $TYPE keys ($(local_ssh_clients | tr '\n' ' ')); nothing changed"
+        CANDIDATES=" $TYPE"
+    else
+        for t in $SUPPORTED; do
+            local_supports "$t" || continue
+            r=$(new_key_rank "$t")
+            if [ "$UPGRADE" -eq 1 ]; then
+                [ "$r" -gt "$FLOOR" ] && CANDIDATES="$CANDIDATES $t"
+            else
+                [ "$r" -ge "$FLOOR" ] && CANDIDATES="$CANDIDATES $t"
+            fi
+        done
+    fi
 
     if [ "$RESUME" -eq 0 ] && [ -z "$CANDIDATES" ]; then
         if [ "$UPGRADE" -eq 1 ]; then
@@ -395,8 +443,14 @@ rotate_one() {
         local CAND; read -r -a CAND <<< "$CANDIDATES"
         set -- "${CAND[@]}"
         TO=$(new_key_label "$1")
+        if [ "$FLOOR" -lt "$CUR_RANK" ]; then
+            finish planned "would replace a key some ssh on this machine cannot load"
+        fi
         if [ "$(new_key_rank "$1")" -gt "$CUR_RANK" ]; then
             finish planned "would upgrade"
+        fi
+        if [ "$(new_key_rank "$1")" -lt "$CUR_RANK" ]; then
+            finish planned "would move to the weaker type asked for"
         fi
         finish planned "would rotate (same strength)"
     fi
