@@ -605,7 +605,9 @@ server → client:  {"op": "ended",  "exit_code": <int>}
 server → client:  {"op": "error",  "message": "<string>"}
 ```
 
-Each WebSocket connection owns one PTY. `spawn` is rejected if a PTY is already attached. Reconnection of a detached browser window targets a known `term_id` (carried in a query param on the WS URL) — only one reconnect within a 15-second grace window before the PTY is reaped.
+Each WebSocket connection owns one PTY. `spawn` is rejected if a PTY is already attached; `input` and `resize` are rejected until one is.
+
+`terminal.parse_message` checks every message in full before anything acts on it. The op decides which fields may appear. A field that is missing, unexpected or of the wrong type refuses the whole message, and so does an unknown op or `cmd`. Spawn `args` per `cmd`: `create` takes `user_host` (required), `template` (`"none"` for none), `key_comment` (empty for none) and `legacy` (true or false); `connect` takes `user` and `host`; `template` takes `action` (`generate-sk`, `generate-opk` or `generate-keys`) and `name`. String values go through the validators below. `input` must be text that encodes as UTF-8; `cols` and `rows` are whole numbers from 1 to 1000. A refused message gets an `error` reply and the session continues. Reconnection of a detached browser window targets a known `term_id` (carried in a query param on the WS URL) — only one reconnect within a 15-second grace window before the PTY is reaped.
 
 ### Attack surface inventory
 
@@ -620,7 +622,7 @@ Every place untrusted data enters the system. Every entry goes through `lib/ssh_
 | 5 | host name (`/api/name/delete`) | `validate_hostname` | `^[a-zA-Z0-9.-]+(:[0-9]+)?$` |
 | 6 | *(removed)* | — | The web UI no longer accepts a password: `/api/deploy` was removed in Phase 4. Password-based key setup happens in `ssh-new`, in the UI's terminal, where `ssh-copy-id` prompts directly |
 | 7 | `uuid` in API routes | `validate_uuid` | strict `^[a-f0-9]{64}$` (was `os.path.basename` only) |
-| 8 | WebSocket payload fields | re-validated server-side at handler entry | Same validators as HTTP endpoints. Limits (`lib/ssh_ui/limits.py`): 30 upgrades per minute, 8 sessions at once, 400 messages per 2 s per session, 64 KiB per frame |
+| 8 | WebSocket messages | `terminal.parse_message`, at handler entry | Exact fields per op and `cmd`, typed; string values through the same validators as the HTTP endpoints; see the protocol above. Limits (`lib/ssh_ui/limits.py`): 30 upgrades per minute, 8 sessions at once, 400 messages per 2 s per session, 64 KiB per frame |
 | 9 | Inbound URL `?token=...` | `hmac.compare_digest` | |
 | 10 | `ssh-keyscan` output | `awk` + `sort` | Untrusted from a network MITM perspective; pinned on second use |
 | 13 | Arguments ssh passes to `ssh-unique-key-conn` (`%K`, `%t`, `%H`, `%n`, `%C`) — the first three come from the remote server or the command line | fixed character class and length per argument, in the helper | Its stdout is trusted by ssh as `known_hosts` lines; anything invalid yields no output and no file (§6) |
