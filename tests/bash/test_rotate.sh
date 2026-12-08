@@ -297,7 +297,70 @@ run --all --yes
 check "--yes rotates" [ "$STATUS" -eq 0 ]
 check "--yes rotates" [ "$(keytype "$ID.pub")" = "ED25519" ]
 
-if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
+# Which ssh clients count. By default each ssh on PATH, plus /usr/bin/ssh even
+# when PATH leaves it out: tools that ignore PATH run it.
+new_case "the ssh clients whose key types count"
+mkdir -p "$SANDBOX/minpath"
+for t in awk tr; do ln -s "$(command -v "$t")" "$SANDBOX/minpath/$t"; done
+ln -s "$REPO_ROOT/tests/bash/stubs/ssh" "$SANDBOX/minpath/ssh"
+# shellcheck disable=SC2016  # $1 belongs to the inner bash
+clients=$(env -u SSHUK_SSH_CLIENTS PATH="$SANDBOX/minpath" "$BASH" -c 'source "$1/bin/_ssh-unique-key.inc.sh" && local_ssh_clients' _ "$REPO_ROOT" 2>/dev/null)
+check "the ssh on PATH" grep -qxF "$SANDBOX/minpath/ssh" <<<"$clients"
+if [ -x /usr/bin/ssh ]; then
+    check "and /usr/bin/ssh, though PATH leaves it out" grep -qxF /usr/bin/ssh <<<"$clients"
+fi
+# shellcheck disable=SC2016  # $1 belongs to the inner bash
+clients=$(SSHUK_SSH_CLIENTS="$SANDBOX/minpath/ssh:/nonexistent/ssh" "$BASH" -c 'source "$1/bin/_ssh-unique-key.inc.sh" && local_ssh_clients' _ "$REPO_ROOT" 2>/dev/null)
+check "SSHUK_SSH_CLIENTS: exactly the programs it names that exist" [ "$clients" = "$SANDBOX/minpath/ssh" ]
+
+# --type: exactly the type asked for, weaker ones included.
+new_case "--type moves to a weaker type when asked"
+add_host alpha.test a; add_user root ecdsa 384
+echo "ecdsa-sha2-nistp384,ssh-ed25519,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+run --dry-run --type ed25519 root@alpha.test
+check "dry run: says it is a step down" grep -q "^planned.*weaker type asked for" <<<"$OUT"
+check "dry run: key unchanged" cmp -s "$ID.pub" "$OLD"
+run --type ed25519 root@alpha.test
+check "exit 0" [ "$STATUS" -eq 0 ]
+check "identity is now ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+check "new key authorized" remote_has "$ID.pub"
+refute "old key no longer authorized" remote_has "$OLD"
+
+new_case "--type a host does not accept: refused, nothing changed"
+add_host alpha.test a; add_user root ed25519
+echo "ssh-ed25519" > "$FAKE_REMOTE/sigalgs"
+run --type rsa root@alpha.test
+check "fails" [ "$STATUS" -ne 0 ]
+check "says why" grep -q "does not accept rsa" <<<"$OUT"
+check "key unchanged" cmp -s "$ID.pub" "$OLD"
+check "old key still authorized" remote_has "$OLD"
+
+new_case "--type: bad values and conflicts are refused"
+add_host alpha.test a; add_user root ed25519
+run --type dsa root@alpha.test
+check "an unknown type is refused" [ "$STATUS" -ne 0 ]
+run --type ed25519 --upgrade root@alpha.test
+check "--type with --upgrade is refused" [ "$STATUS" -ne 0 ]
+check "key unchanged" cmp -s "$ID.pub" "$OLD"
+
+# Post-quantum. A key type is used only when every ssh on this machine can
+# load it (SSHUK_SSH_CLIENTS names them here). PQ_SSH is a real ssh that has
+# the hybrid; OLD_SSH answers like an older one that does not.
+PQ_SSH=""
+here=$(cd "$REPO_ROOT/tests/bash/stubs" && pwd)
+while IFS= read -r c; do
+    [ "$(cd "$(dirname "$c")" && pwd)" = "$here" ] && continue
+    "$c" -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519 && { PQ_SSH="$c"; break; }
+done < <(type -ap ssh; echo /usr/bin/ssh)
+if [ -n "$PQ_SSH" ]; then
+    PRE_PQ_PATH="$PATH"     # its ssh-keygen makes the hybrid keys below
+    PATH="$REPO_ROOT/tests/bash/stubs:$(dirname "$PQ_SSH"):$PATH"; export PATH
+    mkdir -p "$SANDBOX/old-ssh"; OLD_SSH="$SANDBOX/old-ssh/ssh"
+    # shellcheck disable=SC2016  # $1/$2 belong to the script being written
+    printf '#!/bin/sh\n# An older ssh: no post-quantum key types.\n[ "$1" = -Q ] || exit 1\n"%s" -Q "$2" | grep -v mldsa\n' "$PQ_SSH" > "$OLD_SSH"
+    chmod 755 "$OLD_SSH"
+    export SSHUK_SSH_CLIENTS="$PQ_SSH"
+
     new_case "post-quantum hybrid (ML-DSA-44 + Ed25519) when the server offers it"
     add_host alpha.test a; add_user root ed25519
     echo "ssh-mldsa44-ed25519,ssh-ed25519,ecdsa-sha2-nistp256,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
@@ -323,6 +386,37 @@ if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
     check "exit 0" [ "$STATUS" -eq 0 ]
     check "fell back to ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
     refute "rejected hybrid key left on the server" grep -q "^ssh-mldsa44-ed25519 " "$FAKE_REMOTE/home/.ssh/authorized_keys"
+
+    export SSHUK_SSH_CLIENTS="$PQ_SSH:$OLD_SSH"
+    new_case "no hybrid when another ssh on this machine cannot load it"
+    add_host alpha.test a; add_user root rsa 2048
+    echo "ssh-mldsa44-ed25519,ssh-ed25519,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+    run root@alpha.test
+    check "exit 0" [ "$STATUS" -eq 0 ]
+    check "ed25519, not the hybrid" [ "$(keytype "$ID.pub")" = "ED25519" ]
+    run --upgrade root@alpha.test
+    check "--upgrade: ed25519 is already the best every ssh here can use" grep -q "^skipped.*already the strongest" <<<"$OUT"
+
+    new_case "a hybrid key another ssh here cannot load is replaced, even by a weaker type"
+    add_host alpha.test a; add_user root ssh-mldsa44-ed25519
+    echo "ssh-mldsa44-ed25519,ssh-ed25519,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+    run --dry-run --upgrade root@alpha.test
+    check "dry run: says why" grep -q "^planned.*some ssh on this machine cannot load" <<<"$OUT"
+    run --upgrade root@alpha.test
+    check "exit 0" [ "$STATUS" -eq 0 ]
+    check "now ed25519" [ "$(keytype "$ID.pub")" = "ED25519" ]
+    check "new key authorized" remote_has "$ID.pub"
+    refute "hybrid key no longer authorized" remote_has "$OLD"
+
+    new_case "--type the hybrid, while another ssh here cannot load it: refused"
+    add_host alpha.test a; add_user root ed25519
+    echo "ssh-mldsa44-ed25519,ssh-ed25519" > "$FAKE_REMOTE/sigalgs"
+    run --type mldsa44-ed25519 root@alpha.test
+    check "fails" [ "$STATUS" -ne 0 ]
+    check "names the ssh that cannot" grep -qF "$OLD_SSH" <<<"$OUT"
+    check "key unchanged" cmp -s "$ID.pub" "$OLD"
+    unset SSHUK_SSH_CLIENTS
+    export PATH="$PRE_PQ_PATH"
 else
     echo "  [SKIP] this OpenSSH has no ssh-mldsa44-ed25519: post-quantum rotation not tested"
 fi

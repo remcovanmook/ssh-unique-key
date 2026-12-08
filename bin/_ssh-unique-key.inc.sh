@@ -398,9 +398,58 @@ check_key_auth_support() {
     fi
 }
 
-# ssh_has_key_type TYPE — this ssh can use keys of TYPE (as `ssh -Q key`
-# names them, e.g. ssh-mldsa44-ed25519).
-ssh_has_key_type() { ssh -Q key 2>/dev/null | grep -qxF -- "$1"; }
+# local_ssh_clients — every ssh this machine may run as the user, one per
+# line: SSHUK_SSH_CLIENTS (colon-separated paths) when set, else each `ssh` on
+# PATH plus /usr/bin/ssh, which tools that ignore PATH run. A key type counts
+# as usable here only when ALL of them can load it: a key only the newest
+# client understands locks the others out. Seen on macOS: Homebrew's
+# OpenSSH 10.6 made ML-DSA keys that Apple's /usr/bin/ssh (10.3) cannot load.
+local_ssh_clients() {
+    local c
+    if [ -n "${SSHUK_SSH_CLIENTS:-}" ]; then
+        tr ':' '\n' <<< "$SSHUK_SSH_CLIENTS"
+    else
+        type -ap ssh
+        [ -x /usr/bin/ssh ] && echo /usr/bin/ssh
+    fi | awk 'NF && !seen[$0]++' | while IFS= read -r c; do
+        [ -x "$c" ] && printf '%s\n' "$c"
+    done
+}
+
+# local_key_types — the `ssh -Q key` names every local ssh client lists.
+# Empty when there is no client at all.
+_LOCAL_KEY_TYPES=""; _LOCAL_KEY_TYPES_DONE=0
+local_key_types() {
+    if [ "$_LOCAL_KEY_TYPES_DONE" -eq 0 ]; then
+        local c q list="" first=1
+        while IFS= read -r c; do
+            q=$("$c" -Q key 2>/dev/null | LC_ALL=C sort -u)
+            if [ "$first" -eq 1 ]; then
+                list="$q"; first=0
+            else
+                list=$(LC_ALL=C comm -12 <(printf '%s\n' "$list") <(printf '%s\n' "$q"))
+            fi
+        done < <(local_ssh_clients)
+        _LOCAL_KEY_TYPES="$list"; _LOCAL_KEY_TYPES_DONE=1
+    fi
+    [ -n "$_LOCAL_KEY_TYPES" ] && printf '%s\n' "$_LOCAL_KEY_TYPES"
+    return 0
+}
+
+# ssh_has_key_type TYPE — every local ssh client can use keys of TYPE (as
+# `ssh -Q key` names them, e.g. ssh-mldsa44-ed25519). See local_ssh_clients.
+ssh_has_key_type() { [ -n "$1" ] && local_key_types | grep -qxF -- "$1"; }
+
+# key_type_unusable_by FILE.pub — prints each local ssh client that cannot
+# load that key's type (nothing when all can).
+key_type_unusable_by() {
+    local t c
+    t=$(awk 'NR == 1 {print $1}' "$1" 2>/dev/null)
+    [ -n "$t" ] || return 0
+    while IFS= read -r c; do
+        "$c" -Q key 2>/dev/null | grep -qxF -- "$t" || printf '%s\n' "$c"
+    done < <(local_ssh_clients)
+}
 
 # pq_upgrade_available — the post-quantum hybrid key type is usable here
 # and the last check_key_auth_support found the server accepting it.
