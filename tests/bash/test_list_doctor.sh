@@ -230,6 +230,7 @@ assert d["root"]["rank"] == 40 and d["root"]["upgradable"] is True' <<<"$OUT"
     check "doctor: warns about a key another ssh here cannot load" has_warn "pq@beta.test: mldsa44-ed25519 key, which $OLD_SSH cannot load"
     check "doctor: says how to fix it" grep -qF -- "-> ssh-user-rotate pq@beta.test" <<<"$OUT"
     refute "doctor: no hybrid hint when not every ssh here can use it" grep -q "could move to the post-quantum" <<<"$OUT"
+    check "doctor: says why the hybrid is not used" grep -qF "mldsa44-ed25519 is not used: $OLD_SSH cannot load it" <<<"$OUT"
 else
     add_login other ed25519
     list --upgradable

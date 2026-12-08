@@ -76,6 +76,15 @@ else
     fi
     if ssh_supports_tag; then ok "supports skipping the lookup for pinned names (Tag)"
     else warnc "this ssh has no Tag: the lookup runs for every connection" "OpenSSH 9.4 or newer avoids that"; fi
+    # Every ssh here must load a key, so the type list is what they share.
+    # Name a post-quantum type some of them have but not all, and why.
+    N_CLIENTS=$(local_ssh_clients | grep -c .)
+    [ "$N_CLIENTS" -lt 2 ] || ok "$N_CLIENTS ssh clients here; keys use only types all of them load: $(local_ssh_clients | paste -sd' ' -)"
+    N_MISSING=$(key_type_missing_from ssh-mldsa44-ed25519 | grep -c .)
+    if [ "$N_MISSING" -gt 0 ] && [ "$N_MISSING" -lt "$N_CLIENTS" ]; then
+        note "the post-quantum key type mldsa44-ed25519 is not used: $(key_type_why_not ssh-mldsa44-ed25519)" \
+            "it will be once every ssh here loads ssh-mldsa44-ed25519, or set SSHUK_SSH_CLIENTS to the ssh you use"
+    fi
 fi
 
 # --- ~/.ssh/config ------------------------------------------------------------

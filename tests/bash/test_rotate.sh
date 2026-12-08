@@ -396,6 +396,22 @@ if [ -n "$PQ_SSH" ]; then
     check "ed25519, not the hybrid" [ "$(keytype "$ID.pub")" = "ED25519" ]
     run --upgrade root@alpha.test
     check "--upgrade: ed25519 is already the best every ssh here can use" grep -q "^skipped.*already the strongest" <<<"$OUT"
+    check "--upgrade: says the hybrid was skipped, and which ssh cannot load it" grep -qF "mldsa44-ed25519 skipped: $OLD_SSH cannot load it" <<<"$OUT"
+
+    # An ssh that has the hybrid only under the other name (as Apple's
+    # OpenSSH 10.5 does): a different key type, so it cannot load ours.
+    DRAFT_SSH="$SANDBOX/old-ssh/ssh-draft"
+    # shellcheck disable=SC2016  # $1/$2 belong to the script being written
+    printf '#!/bin/sh\n[ "$1" = -Q ] || exit 1\n"%s" -Q "$2" | sed "/mldsa/s/\\$/@openssh.com/"\n' "$PQ_SSH" > "$DRAFT_SSH"
+    chmod 755 "$DRAFT_SSH"
+    SSHUK_SSH_CLIENTS="$PQ_SSH:$DRAFT_SSH"
+    new_case "no hybrid when another ssh here has it only under the other name"
+    add_host alpha.test a; add_user root rsa 2048
+    echo "ssh-mldsa44-ed25519,ssh-ed25519,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
+    run --dry-run --upgrade root@alpha.test
+    check "dry run: plans ed25519" grep -q "^planned.*-> ed25519 .*would upgrade" <<<"$OUT"
+    check "dry run: names the other key type" grep -qF "$DRAFT_SSH cannot load it (it has only ssh-mldsa44-ed25519@openssh.com, a different key type)" <<<"$OUT"
+    SSHUK_SSH_CLIENTS="$PQ_SSH:$OLD_SSH"
 
     new_case "a hybrid key another ssh here cannot load is replaced, even by a weaker type"
     add_host alpha.test a; add_user root ssh-mldsa44-ed25519

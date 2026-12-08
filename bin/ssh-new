@@ -476,6 +476,10 @@ if [ "$PQ_CANDIDATE" -eq 1 ] && [ ! -L "$KEY_FILE" ] && pq_upgrade_available; th
     info "$HOST_NAME accepts the post-quantum hybrid key type (mldsa44-ed25519); moving to it..."
     "$SCRIPT_DIR/ssh-user-rotate" --upgrade "$USER_HOST_ARG" </dev/null ||
         warn "Kept the $K_TYPE key; ssh-user-rotate --upgrade $USER_HOST_ARG can try again later."
+elif [ "$PQ_CANDIDATE" -eq 1 ] && [ ! -L "$KEY_FILE" ]; then
+    case ",$SERVER_SIG_ALGS," in *,ssh-mldsa44-ed25519,*)
+        info "$HOST_NAME accepts the post-quantum hybrid key type, but $(key_type_why_not ssh-mldsa44-ed25519); keeping $K_TYPE." ;;
+    esac
 fi
 
 if [ "$JSON" -eq 1 ]; then
