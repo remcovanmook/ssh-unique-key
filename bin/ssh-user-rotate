@@ -214,7 +214,7 @@ users_for_uuid() {
 # Runs in a subshell (see run_one); finish() emits the result and exits.
 finish() {
     EMITTED=1
-    emit_result "$1" "$TARGET" "$FROM" "$TO" "$2"
+    emit_result "$1" "$TARGET" "$FROM" "$TO" "$2${SKIP_NOTE:+; $SKIP_NOTE}"
     case "$1" in
         rotated) exit "$RC_ROTATED" ;;
         partial) exit "$RC_PARTIAL" ;;
@@ -318,7 +318,7 @@ rotate_one() {
     local UUID_PATH="$UUID_DIR/$UUID" USER_DIR="$UUID_DIR/$UUID/$USER_NAME"
     TARGET="$USER_NAME@$HOST"; FROM="-"; TO="-"
     KEY="$USER_DIR/identity"; NEXT="$USER_DIR/identity.next"
-    LOCK_DIR="$USER_DIR/.rotate.lock"; LOCK_HELD=0; WORK_DIR=""; EMITTED=0
+    LOCK_DIR="$USER_DIR/.rotate.lock"; LOCK_HELD=0; WORK_DIR=""; EMITTED=0; SKIP_NOTE=""
     trap cleanup_one EXIT
 
     [ -d "$USER_DIR" ] || finish failed "no such identity"
@@ -417,7 +417,7 @@ rotate_one() {
     if [ -n "$TYPE" ]; then
         case " $SUPPORTED " in *" $TYPE "*) ;; *) finish failed "the host does not accept $TYPE keys; nothing changed" ;; esac
         local_supports "$TYPE" ||
-            finish failed "not every ssh on this machine can use $TYPE keys ($(local_ssh_clients | tr '\n' ' ')); nothing changed"
+            finish failed "$TYPE: $(key_type_why_not "$(family_qname "$TYPE")"); nothing changed"
         CANDIDATES=" $TYPE"
     else
         for t in $SUPPORTED; do
@@ -431,9 +431,22 @@ rotate_one() {
         done
     fi
 
+    # Say why a stronger type the host accepts was passed over because some
+    # local ssh cannot load it: otherwise the choice looks arbitrary.
+    if [ -z "$TYPE" ]; then
+        local best=-1 why
+        [ -n "$CANDIDATES" ] && { read -r t _ <<< "$CANDIDATES"; best=$(new_key_rank "$t"); }
+        for t in $SUPPORTED; do
+            local_supports "$t" && continue
+            [ "$(new_key_rank "$t")" -gt "$best" ] || continue
+            why=$(key_type_why_not "$(family_qname "$t")")
+            SKIP_NOTE="${SKIP_NOTE:+$SKIP_NOTE; }$t skipped: $why"
+        done
+    fi
+
     if [ "$RESUME" -eq 0 ] && [ -z "$CANDIDATES" ]; then
         if [ "$UPGRADE" -eq 1 ]; then
-            finish skipped "already the strongest type the host accepts"
+            finish skipped "already the strongest type the host accepts that every ssh here can load"
         fi
         finish failed "no usable key type found for host"
     fi

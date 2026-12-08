@@ -440,15 +440,44 @@ local_key_types() {
 # `ssh -Q key` names them, e.g. ssh-mldsa44-ed25519). See local_ssh_clients.
 ssh_has_key_type() { [ -n "$1" ] && local_key_types | grep -qxF -- "$1"; }
 
+# key_type_missing_from TYPE — prints each local ssh client that cannot use
+# keys of TYPE (an `ssh -Q key` name), one per line. A client that lists the
+# type under another name, TYPE@openssh.com, gets that name after a tab: the
+# two are different key types, and neither ssh loads the other's keys.
+key_type_missing_from() {
+    local t="$1" c q
+    [ -n "$t" ] || return 0
+    while IFS= read -r c; do
+        q=$("$c" -Q key 2>/dev/null)
+        printf '%s\n' "$q" | grep -qxF -- "$t" && continue
+        if printf '%s\n' "$q" | grep -qxF -- "$t@openssh.com"; then
+            printf '%s\t%s\n' "$c" "$t@openssh.com"
+        else
+            printf '%s\n' "$c"
+        fi
+    done < <(local_ssh_clients)
+}
+
+# key_type_why_not TYPE — one sentence on which local ssh clients cannot use
+# keys of TYPE and why; nothing when every client can.
+key_type_why_not() {
+    local c alt out=""
+    while IFS=$'\t' read -r c alt; do
+        if [ -n "$alt" ]; then
+            out="${out:+$out; }$c cannot load it (it has only $alt, a different key type)"
+        else
+            out="${out:+$out; }$c cannot load it"
+        fi
+    done < <(key_type_missing_from "$1")
+    [ -z "$out" ] || printf '%s\n' "$out"
+}
+
 # key_type_unusable_by FILE.pub — prints each local ssh client that cannot
 # load that key's type (nothing when all can).
 key_type_unusable_by() {
-    local t c
+    local t
     t=$(awk 'NR == 1 {print $1}' "$1" 2>/dev/null)
-    [ -n "$t" ] || return 0
-    while IFS= read -r c; do
-        "$c" -Q key 2>/dev/null | grep -qxF -- "$t" || printf '%s\n' "$c"
-    done < <(local_ssh_clients)
+    key_type_missing_from "$t" | cut -f1
 }
 
 # pq_upgrade_available — the post-quantum hybrid key type is usable here
