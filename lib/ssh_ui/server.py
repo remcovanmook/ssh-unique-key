@@ -111,12 +111,20 @@ class UIRequestHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode("utf-8", errors="replace")
         return {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
 
-    def _origin_is_local(self):
+    def _origin_is_ours(self):
+        """True unless the request names an origin other than this server's.
+
+        Browsers send Origin on every POST, DELETE and WebSocket upgrade.
+        It must be this UI itself: any other port on the same host counts
+        as the same site, so the SameSite=Strict cookie would be sent from
+        it. A request with no Origin is not from a browser page (curl,
+        tests) and still needs the cookie.
+        """
         origin = self.headers.get("Origin")
         if origin is None:
-            return True  # non-browser client (curl, tests)
-        parsed = urlparse(origin)
-        return parsed.hostname in ("127.0.0.1", "localhost")
+            return True
+        port = self.server.server_address[1]
+        return origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")
 
     def _dispatch(self):
         parsed = urlparse(self.path)
@@ -138,6 +146,9 @@ class UIRequestHandler(BaseHTTPRequestHandler):
         if not PUBLIC_PATHS.match(path) and not auth.verify_request(self.headers):
             self._respond(401, TEXT, "Unauthorized: missing or invalid token")
             return
+        if self.command != "GET" and not self._origin_is_ours():
+            self._respond(403, TEXT, "Forbidden: request from another origin")
+            return
 
         for method, pattern, func in ROUTES:
             if method != self.command:
@@ -151,8 +162,11 @@ class UIRequestHandler(BaseHTTPRequestHandler):
         self._respond(404, TEXT, "Not found")
 
     def _handle_ws(self, query):
-        if not auth.verify_request(self.headers) or not self._origin_is_local():
+        if not auth.verify_request(self.headers):
             self._respond(401, TEXT, "Unauthorized")
+            return
+        if not self._origin_is_ours():
+            self._respond(403, TEXT, "Forbidden: request from another origin")
             return
         key = self.headers.get("Sec-WebSocket-Key")
         upgrade = (self.headers.get("Upgrade") or "").lower()

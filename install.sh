@@ -358,17 +358,17 @@ do_install() {
     LIB_SRC_DIR="$(dirname "$SOURCE_DIR")/lib"
     LIB_DEST_DIR="$(dirname "$INSTALL_LIB")/lib"
     msg "Installing lib assets to $LIB_DEST_DIR..."
-    { mkdir -p "$LIB_DEST_DIR" && cp -f "$LIB_SRC_DIR/ssh-ui.py" "$LIB_DEST_DIR/"; } ||
+    { mkdir_private "$LIB_DEST_DIR" && cp -f "$LIB_SRC_DIR/ssh-ui.py" "$LIB_DEST_DIR/"; } ||
         err "Copying the web UI to $LIB_DEST_DIR failed; run ./install.sh again."
     # The stdlib-only Python package behind ssh-ui
-    { mkdir -p "$LIB_DEST_DIR/ssh_ui" &&
+    { mkdir_private "$LIB_DEST_DIR/ssh_ui" &&
       copy_files "$LIB_DEST_DIR/ssh_ui" "$LIB_SRC_DIR/ssh_ui"/*.py; } ||
         err "Copying the web UI to $LIB_DEST_DIR failed; run ./install.sh again."
 
     UI_SRC_DIR="$LIB_SRC_DIR/ui"
     UI_DEST_DIR="$LIB_DEST_DIR/ui"
     if [ -d "$UI_SRC_DIR" ]; then
-        { mkdir -p "$UI_DEST_DIR" && copy_files "$UI_DEST_DIR" "$UI_SRC_DIR"/* "$UI_SRC_DIR"/.[!.]*; } ||
+        { mkdir_private "$UI_DEST_DIR" && copy_files "$UI_DEST_DIR" "$UI_SRC_DIR"/* "$UI_SRC_DIR"/.[!.]*; } ||
             err "Copying the web UI to $UI_DEST_DIR failed; run ./install.sh again."
     fi
 
@@ -377,7 +377,7 @@ do_install() {
     VENDOR_SRC_DIR="$UI_SRC_DIR/vendor"
     if [ -d "$VENDOR_SRC_DIR" ]; then
         msg "Installing vendored UI assets..."
-        { mkdir -p "$UI_DEST_DIR/vendor" && copy_files "$UI_DEST_DIR/vendor" "$VENDOR_SRC_DIR"/* "$VENDOR_SRC_DIR"/.[!.]*; } ||
+        { mkdir_private "$UI_DEST_DIR/vendor" && copy_files "$UI_DEST_DIR/vendor" "$VENDOR_SRC_DIR"/* "$VENDOR_SRC_DIR"/.[!.]*; } ||
             err "Copying the web UI to $UI_DEST_DIR/vendor failed; run ./install.sh again."
     fi
 
