@@ -103,7 +103,8 @@ rot() { OUT=$(ssh-template-rotate "$@" 2>&1 </dev/null); STATUS=$?; }
 CASE="dry run and confirmation"
 OLD="$S/old.pub"; cp "$TPL/id_ed25519.pub" "$OLD"
 rot --dry-run work
-check "lists both logins" grep -q "a.test" <<<"$OUT" && grep -q "b.test" <<<"$OUT"
+check "lists both logins" grep -q "a.test" <<<"$OUT"
+check "lists both logins" grep -q "b.test" <<<"$OUT"
 check "dry run changes nothing" cmp -s "$TPL/id_ed25519.pub" "$OLD"
 rot work
 check "no terminal, no --yes: refused" [ "$STATUS" -ne 0 ]
@@ -192,10 +193,12 @@ check "b.test logs in again" logs_in b.test
 CASE="templates that cannot be rotated this way, hostile names"
 mkdir -p -m 700 "$K/templates/opkt"; echo opk > "$K/templates/opkt/.type"
 rot --yes opkt
-check "OpenPubKey refused" [ "$STATUS" -ne 0 ] && grep -q "OpenPubKey" <<<"$OUT"
+check "OpenPubKey refused" [ "$STATUS" -ne 0 ]
+check "OpenPubKey refused" grep -q "OpenPubKey" <<<"$OUT"
 mkdir -p -m 700 "$K/templates/hw"; : > "$K/templates/hw/id_ed25519_sk"; : > "$K/templates/hw/id_ed25519_sk.pub"
 rot --yes hw
-check "hardware refused" [ "$STATUS" -ne 0 ] && grep -q "hardware" <<<"$OUT"
+check "hardware refused" [ "$STATUS" -ne 0 ]
+check "hardware refused" grep -q "hardware" <<<"$OUT"
 for bad in '../work' 'a/b' '-x' 'nothere'; do
     rot --yes "$bad"
     check "refuses '$bad'" [ "$STATUS" -ne 0 ]

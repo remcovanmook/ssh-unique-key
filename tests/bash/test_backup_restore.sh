@@ -162,7 +162,8 @@ for kind in dotdot absolute outside symlink relsymlink hardlink fifo; do
     check "refused" [ "$st" -ne 0 ]
     check "says nothing was changed" grep -q "Nothing was changed" <<<"$out"
     check "store untouched" [ "$(tree "$STORE")" = "$before" ]
-    refute "wrote outside" [ -e "$SANDBOX/escaped" ] || [ -e /tmp/sshuk-escaped ]
+    refute "wrote outside" [ -e "$SANDBOX/escaped" ]
+    refute "wrote outside" [ -e /tmp/sshuk-escaped ]
     refute "staging left behind" ls -d "$HOME"/.ssh/.sshuk-restore.*
 done
 

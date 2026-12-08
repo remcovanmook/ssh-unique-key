@@ -137,7 +137,8 @@ add_host alpha.test a; add_user root ed25519
 echo "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,rsa-sha2-512" > "$FAKE_REMOTE/sigalgs"
 run --upgrade root@alpha.test
 check "exit 0" [ "$STATUS" -eq 0 ]
-check "ed25519 upgraded to ecdsa P-384" [ "$(keytype "$ID.pub")" = "ECDSA" ] && [ "$(bits "$ID.pub")" = "384" ]
+check "ed25519 upgraded to ecdsa P-384" [ "$(keytype "$ID.pub")" = "ECDSA" ]
+check "ed25519 upgraded to ecdsa P-384" [ "$(bits "$ID.pub")" = "384" ]
 check "new key authorized" remote_has "$ID.pub"
 refute "old ed25519 key still authorized" remote_has "$OLD"
 run --upgrade root@alpha.test
@@ -291,7 +292,8 @@ check "nothing rotated" [ "$(blob "$ID.pub")" = "$(blob "$OLD")" ]
 run --all --dry-run
 check "a dry run needs no confirmation" [ "$STATUS" -eq 0 ]
 run --all --yes
-check "--yes rotates" [ "$STATUS" -eq 0 ] && [ "$(keytype "$ID.pub")" = "ED25519" ]
+check "--yes rotates" [ "$STATUS" -eq 0 ]
+check "--yes rotates" [ "$(keytype "$ID.pub")" = "ED25519" ]
 
 if ssh -Q key 2>/dev/null | grep -qx ssh-mldsa44-ed25519; then
     new_case "post-quantum hybrid (ML-DSA-44 + Ed25519) when the server offers it"

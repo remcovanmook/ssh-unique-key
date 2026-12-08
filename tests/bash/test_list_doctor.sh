@@ -107,7 +107,8 @@ printf '\nIdentityFile ~/.ssh/id_shared\n' >> "$HOME/.ssh/config"
 chmod 755 "$STORE"
 doctor
 check "exit 0" [ "$STATUS" -eq 0 ]
-check "weak key, with the command that fixes it" has_warn "old@alpha.test: weak key (rsa-2048)" && grep -q "ssh-user-rotate --upgrade old@alpha.test" <<<"$OUT"
+check "weak key, with the command that fixes it" has_warn "old@alpha.test: weak key (rsa-2048)"
+check "weak key, with the command that fixes it" grep -q "ssh-user-rotate --upgrade old@alpha.test" <<<"$OUT"
 check "unfinished rotation" has_warn "root@alpha.test: an identity rotation is unfinished"
 check "hand-made entry" has_warn "handmade.test: hand-made entry"
 check "stray link" has_warn "1 host(s) contain a stray link"
@@ -175,7 +176,8 @@ new_case "doctor: a host config this ssh rejects (e.g. ssh-dss after OpenSSH 10)
 add_host a alpha.test; add_login root ed25519
 printf 'Ciphers +no-such-cipher\n' >> "$HDIR/config"
 doctor
-check "fails" [ "$STATUS" -ne 0 ] && has_fail "alpha.test: this ssh rejects its config"
+check "fails" [ "$STATUS" -ne 0 ]
+check "fails" has_fail "alpha.test: this ssh rejects its config"
 check "names the bad option" grep -q "no-such-cipher" <<<"$OUT"
 
 new_case "the key ladder: ECDSA ranked by curve, as OpenSSH orders them"
@@ -187,7 +189,8 @@ d={l["user"]: l for x in map(json.loads, sys.stdin) for l in x["logins"]}
 assert [d[u]["rank"] for u in ("p384","ed","p256","p521")] == [45,40,30,28], d
 assert all(d[u]["upgradable"] for u in d)' <<<"$OUT"
 list
-check "curve shown" grep -qE ' p384 +ecdsa-384 ' <<<"$OUT" && grep -qE ' p256 +ecdsa-256 ' <<<"$OUT"
+check "curve shown" grep -qE ' p384 +ecdsa-384 ' <<<"$OUT"
+check "curve shown" grep -qE ' p256 +ecdsa-256 ' <<<"$OUT"
 list --weak
 refute "no ECDSA curve is weak" grep -q "ecdsa" <<<"$OUT"
 
@@ -208,7 +211,8 @@ d={l["user"]: l for l in r}
 assert d["pq"]["rank"] == 50 and d["pq"]["upgradable"] is False
 assert d["root"]["rank"] == 40 and d["root"]["upgradable"] is True' <<<"$OUT"
     doctor
-    check "doctor: still all good" [ "$STATUS" -eq 0 ] && grep -q "All good" <<<"$OUT"
+    check "doctor: still all good" [ "$STATUS" -eq 0 ]
+    check "doctor: still all good" grep -q "All good" <<<"$OUT"
     check "doctor: counts the one login below the hybrid" grep -q "\[info\] 1 login(s) could move to the post-quantum hybrid" <<<"$OUT"
 else
     add_login other ed25519

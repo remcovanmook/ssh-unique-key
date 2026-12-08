@@ -214,7 +214,8 @@ install
 refute "old command left in the store" [ -e "$STORE/bin/ssh-oldname" ]
 refute "dangling link left on PATH" [ -L "$HOME/bin/ssh-oldname" ]
 check "a link that is not ours is kept" [ -L "$HOME/bin/ssh-mine" ]
-check "current commands still installed" [ -x "$STORE/bin/ssh-host-rotate" ] && [ -L "$HOME/bin/ssh-host-rotate" ]
+check "current commands still installed" [ -x "$STORE/bin/ssh-host-rotate" ]
+check "current commands still installed" [ -L "$HOME/bin/ssh-host-rotate" ]
 
 new_case "every command works when started through its link in ~/bin"
 install

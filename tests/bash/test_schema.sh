@@ -61,12 +61,15 @@ new_home "install upgrades a schema-1 store"
 add_host alpha.test
 make_v1
 out=$(ssh-del --yes --keep-remote root@alpha.test 2>&1 </dev/null); st=$?
-check "a command that changes the store refuses schema 1" [ "$st" -ne 0 ] && grep -q "schema 1" <<<"$out"
+check "a command that changes the store refuses schema 1" [ "$st" -ne 0 ]
+check "a command that changes the store refuses schema 1" grep -q "schema 1" <<<"$out"
 check "and changed nothing" [ -f "$HDIR/root/identity" ]
 out=$(ssh-history 2>&1 </dev/null); st=$?
-check "ssh-history says how to upgrade" [ "$st" -ne 0 ] && grep -q "install.sh" <<<"$out"
+check "ssh-history says how to upgrade" [ "$st" -ne 0 ]
+check "ssh-history says how to upgrade" grep -q "install.sh" <<<"$out"
 doctor
-check "doctor: schema 1 is a failure" [ "$STATUS" -ne 0 ] && grep -q "\[FAIL\] store layout is schema 1" <<<"$OUT"
+check "doctor: schema 1 is a failure" [ "$STATUS" -ne 0 ]
+check "doctor: schema 1 is a failure" grep -q "\[FAIL\] store layout is schema 1" <<<"$OUT"
 "$REPO_ROOT/install.sh" >"$SANDBOX/up.$N" 2>&1
 check "install succeeds" [ $? -eq 0 ]
 check "says it upgraded" grep -q "Upgraded the key store to schema 2" "$SANDBOX/up.$N"
@@ -95,17 +98,21 @@ add_host alpha.test
 echo 3 > "$K/SCHEMA"
 cp -R "$K/bin" "$SANDBOX/bin.$N"
 out=$("$REPO_ROOT/install.sh" 2>&1); st=$?
-check "install refuses" [ "$st" -ne 0 ] && grep -q "newer version" <<<"$out"
+check "install refuses" [ "$st" -ne 0 ]
+check "install refuses" grep -q "newer version" <<<"$out"
 check "installed commands untouched" diff -r "$K/bin" "$SANDBOX/bin.$N"
 check "SCHEMA untouched" [ "$(cat "$K/SCHEMA")" = "3" ]
 out=$(ssh-del --yes --keep-remote root@alpha.test 2>&1 </dev/null); st=$?
-check "commands refuse it" [ "$st" -ne 0 ] && grep -q "newer version" <<<"$out"
+check "commands refuse it" [ "$st" -ne 0 ]
+check "commands refuse it" grep -q "newer version" <<<"$out"
 check "nothing deleted" [ -f "$HDIR/root/identity" ]
 doctor
-check "doctor: a failure" [ "$STATUS" -ne 0 ] && grep -q "schema 3, newer" <<<"$OUT"
+check "doctor: a failure" [ "$STATUS" -ne 0 ]
+check "doctor: a failure" grep -q "schema 3, newer" <<<"$OUT"
 echo "two" > "$K/SCHEMA"
 out=$(ssh-del --yes --keep-remote root@alpha.test 2>&1 </dev/null); st=$?
-check "a damaged SCHEMA is refused" [ "$st" -ne 0 ] && grep -q "damaged" <<<"$out"
+check "a damaged SCHEMA is refused" [ "$st" -ne 0 ]
+check "a damaged SCHEMA is refused" grep -q "damaged" <<<"$out"
 
 new_home "doctor: things that must not be in a store"
 add_host alpha.test
@@ -128,12 +135,14 @@ echo 9 > "$K/SCHEMA"; rm -f "$K/history.log"
 ( cd "$HOME/.ssh" && tar -czf "$SANDBOX/arch.$N/v9.tgz" --exclude unique_keys/bin --exclude unique_keys/lib unique_keys )
 echo 2 > "$K/SCHEMA"
 out=$(ssh-restore --yes "$SANDBOX/arch.$N/v9.tgz" 2>&1 </dev/null); st=$?
-check "a newer backup is refused" [ "$st" -ne 0 ] && grep -q "newer version" <<<"$out"
+check "a newer backup is refused" [ "$st" -ne 0 ]
+check "a newer backup is refused" grep -q "newer version" <<<"$out"
 check "store untouched" [ "$(cat "$K/SCHEMA")" = "2" ]
 out=$(ssh-restore --yes "$SANDBOX/arch.$N/v1.tgz" 2>&1 </dev/null); st=$?
 check "an old backup is restored" [ "$st" -eq 0 ]
 [ "$st" -eq 0 ] || printf '%s\n' "$out" | tail -3 | sed 's/^/      | /' >&2
-check "and upgraded" [ "$(cat "$K/SCHEMA")" = "2" ] && [ ! -e "$K/history.log" ]
+check "and upgraded" [ "$(cat "$K/SCHEMA")" = "2" ]
+check "and upgraded" [ ! -e "$K/history.log" ]
 check "its history kept, plus the restore" [ "$(grep -c . "$K/history.jsonl")" -eq 4 ]
 doctor
 check "doctor: all good" [ "$STATUS" -eq 0 ]

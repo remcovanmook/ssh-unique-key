@@ -81,7 +81,8 @@ check "pin config points at the new location" grep -qF "$NEW_DIR/known_hosts.pin
 check "registered name follows" [ "$(readlink "$STORE/by-host/alpha.test")" = "$NEW_DIR" ]
 check "every other name follows" [ "$(readlink "$STORE/by-host/alias.test")" = "$NEW_DIR" ]
 check "new key indexed" [ "$(readlink "$STORE/by-key/$(uuid_of "$NEWK")")" = "$NEW_DIR" ]
-refute "old key still indexed" [ -e "$STORE/by-key/$(uuid_of "$OLD_KEY")" ] || [ -L "$STORE/by-key/$(uuid_of "$OLD_KEY")" ]
+refute "old key still indexed" [ -e "$STORE/by-key/$(uuid_of "$OLD_KEY")" ]
+refute "old key still indexed" [ -L "$STORE/by-key/$(uuid_of "$OLD_KEY")" ]
 check "fingerprints shown" grep -q "removed.*$(fp "$OLD_KEY")" <<<"$OUT"
 check "history records both fingerprints" grep -q "\"action\":\"rehost\",\"target\":\"alpha.test\".*$(fp "$OLD_KEY").*$(fp "$NEWK")" "$STORE/history.jsonl"
 refute "journal left" [ -e "$STORE/rehost.journal" ]

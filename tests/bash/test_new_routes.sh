@@ -136,7 +136,8 @@ for pair in "direct.test D" "target.test T"; do
     check "exit 0" [ "$st" -eq 0 ]
     [ "$st" -eq 0 ] || printf '%s\n' "$out" | tail -5 | sed 's/^/      /' >&2
     D=$(newstore "$NAME")
-    check "host provisioned" [ -n "$D" ] && [ -f "$D/$ME/identity" ]
+    check "host provisioned" [ -n "$D" ]
+    check "host provisioned" [ -f "$D/$ME/identity" ]
     check "stored key is the target's own" grep -qF "$(awk '{print $2}' "$S/hk_$SRV.pub")" "$D/known_host_keys"
     refute "stored the jump host's key" grep -qF "$(awk '{print $2}' "$S/hk_J.pub")" "$D/known_host_keys"
     check "unique key installed on the target" grep -qF "$(awk '{print $2}' "$D/$ME/identity.pub")" "$S/auth_$SRV"
@@ -207,7 +208,8 @@ refute "--no-comment removed the notice" [ -e "$DD/notice.txt" ]
 
 CASE="W1: a scan that sees only some of a host's keys never makes a new host"
 out=$(ssh-new --no-connect "$ME@partial.test" 2>&1 </dev/null); st=$?
-check "provisioned with all three keys" [ "$st" -eq 0 ] && [ "$(grep -c . "$K/by-host/partial.test/known_host_keys")" -eq 3 ]
+check "provisioned with all three keys" [ "$st" -eq 0 ]
+check "provisioned with all three keys" [ "$(grep -c . "$K/by-host/partial.test/known_host_keys")" -eq 3 ]
 PD=$(cd "$K/by-host/partial.test" && pwd -P)
 check "its UUID is that of the ed25519 key" [ "$(basename "$PD")" = "$(printf '%s' "$(awk '{print $1" "$2}' "$S/hk_P.pub")" | shasum -a 256 | awk '{print $1}')" ]
 restart_P "$S/hk_P_rsa"                          # now only the RSA key answers
@@ -227,7 +229,8 @@ if [ -e "$K/by-host/partial2.test" ]; then
 fi
 restart_P "$S/hk_P" "$S/hk_P_ec" "$S/hk_P_rsa"   # all keys again: verified as before
 out=$(ssh-new --no-connect "$ME@partial2.test" 2>&1 </dev/null); st=$?
-check "the full key set is the same host, under a new name" [ "$st" -eq 0 ] && [ "$(cd "$K/by-host/partial2.test" && pwd -P)" = "$PD" ]
+check "the full key set is the same host, under a new name" [ "$st" -eq 0 ]
+check "the full key set is the same host, under a new name" [ "$(cd "$K/by-host/partial2.test" && pwd -P)" = "$PD" ]
 
 CASE="ssh-new --json: events, the result last, no connection"
 J="$REPO_ROOT/tests/bash/jsonl_check.py"
