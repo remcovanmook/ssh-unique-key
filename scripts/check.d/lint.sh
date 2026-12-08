@@ -11,12 +11,21 @@ cd "$REPO_ROOT" || exit 1
 rc=0
 
 if command -v shellcheck >/dev/null; then
-    while IFS= read -r f; do
+    # Globs, not git ls-files: outside a git checkout that list is empty and
+    # the stage would pass having checked nothing.
+    n=0
+    for f in bin/* install.sh scripts/* scripts/check.d/* tests/bash/*.sh; do
+        [ -f "$f" ] || continue
         head -1 "$f" | grep -q '^#!.*bash' || continue
+        n=$((n + 1))
         if ! shellcheck -x "$f"; then
             rc=1
         fi
-    done < <(git ls-files 'bin/*' 'install.sh' 'scripts/*' 'scripts/check.d/*' 'tests/bash/*.sh')
+    done
+    if [ "$n" -eq 0 ]; then
+        echo "lint: no shell scripts found" >&2
+        rc=1
+    fi
     # The sourced include has no shebang; lint it explicitly as bash.
     if ! shellcheck -x -s bash bin/_ssh-unique-key.inc.sh; then
         rc=1
