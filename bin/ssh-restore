@@ -29,6 +29,9 @@ SCRIPT_DIR=$(cd "$(dirname "$SCRIPT_PATH")" && pwd)
 # shellcheck source=./_ssh-unique-key.inc.sh
 source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     cat <<'EOF'
 Usage: ssh-restore [options] <archive>
@@ -40,6 +43,7 @@ Options:
   -i <archive>            The archive (same as giving it as an argument)
   --passphrase-file <f>   Read the passphrase from a file (for scripts)
   --yes                   Do not ask for confirmation
+  --json                  JSON lines on stdout, the result last
   -v, --verbose           Enable verbose output
   -h, --help              Show this help message
   -V, --version           Show version information
@@ -56,6 +60,7 @@ while [ "$#" -gt 0 ]; do
         -i) [ "$#" -ge 2 ] || usage 1; INPUT_FILE="$2"; shift 2 ;;
         --passphrase-file) [ "$#" -ge 2 ] || usage 1; PASSFILE="$2"; shift 2 ;;
         --yes) ASSUME_YES=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         -*) echo "Unknown option $1" >&2; usage 1 ;;
         *) [ -z "$INPUT_FILE" ] || usage 1; INPUT_FILE="$1"; shift ;;
     esac
@@ -110,7 +115,7 @@ if [ "$ASSUME_YES" -eq 0 ]; then
     warn "This replaces the key store in $BASE_DIR with the $N_HOSTS host(s) in the backup."
     warn "The current store is kept as $BASE_DIR.pre-restore-<time>."
     read -r -p "Restore? (y/N) " confirm
-    [ "$confirm" = "y" ] || [ "$confirm" = "Y" ] || { info "Not restored."; exit 1; }
+    [ "$confirm" = "y" ] || [ "$confirm" = "Y" ] || err "Not restored."
 fi
 
 # --- 3. Extract into staging and check every link -------------------------------------
@@ -215,4 +220,5 @@ if [ ! -f "$HOME/.ssh/config" ] || ! grep -qxF "# --- SSH-UNIQUE-KEY START ---" 
     warn "~/.ssh/config has no ssh-unique-key block: run ./install.sh so ssh uses the restored keys."
 fi
 info "Check the result with: ssh-doctor"
+json_result true file "$INPUT_FILE" %hosts "$N_PINNED" previous "$ASIDE"
 exit 0

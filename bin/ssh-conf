@@ -13,10 +13,14 @@ source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 # shellcheck source=./_validators.inc.sh
 source "${SCRIPT_DIR}/_validators.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     echo "Usage: ssh-conf <host>                      Show the host's options"
     echo "       ssh-conf <host> <Option> <value...>  Set an option (value may contain spaces)"
     echo "       ssh-conf <host> --remove <Option>    Remove an option"
+    echo "  --json              JSON lines on stdout, the result last"
     echo "  -v, --verbose       Enable verbose output"
     echo "  -h, --help          Show this help message"
     echo "  -V, --version       Show version information"
@@ -31,6 +35,7 @@ while [[ $# -gt 0 ]]; do
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
         --remove) REMOVE_MODE=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         --) shift; POSITIONAL_ARGS+=("$@"); break ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
@@ -53,6 +58,7 @@ if [ -z "$OPTION" ]; then
     [ "$REMOVE_MODE" -eq 0 ] || err "Name the option to remove."
     echo "Options for $HOST_NAME ($CONFIG_FILE):"
     cat "$CONFIG_FILE"
+    json_result true host "$HOST_NAME" @options "$(cat "$CONFIG_FILE")"
     exit 0
 fi
 
@@ -74,7 +80,11 @@ awk -v o="$(printf '%s' "$OPTION" | tr 'A-Z' 'a-z')" '
 
 if [ "$REMOVE_MODE" -eq 1 ]; then
     [ -z "$VALUE" ] || usage 1
-    if cmp -s "$TMP" "$CONFIG_FILE"; then echo "'$OPTION' was not set."; exit 0; fi
+    if cmp -s "$TMP" "$CONFIG_FILE"; then
+        echo "'$OPTION' was not set."
+        json_result true host "$HOST_NAME" action remove option "$OPTION" %changed false
+        exit 0
+    fi
     ACTION="conf-remove"; DETAILS="Removed $OPTION"; MSG="Removed '$OPTION'."
 else
     [ -n "$VALUE" ] || err "Give a value for $OPTION."
@@ -95,3 +105,8 @@ chmod 600 "$TMP" && mv -f "$TMP" "$CONFIG_FILE" || err "Could not write $CONFIG_
 trap - EXIT
 echo "$MSG"
 log_event "$ACTION" "$HOST_NAME" "$DETAILS"
+if [ "$REMOVE_MODE" -eq 1 ]; then
+    json_result true host "$HOST_NAME" action remove option "$OPTION" %changed true
+else
+    json_result true host "$HOST_NAME" action set option "$OPTION" value "$VALUE" %changed true
+fi

@@ -149,7 +149,10 @@ h=$(printf 'ssh-ed25519 %s' "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" | shas
 ln -s "$HOME" "$K/by-key/$h"
 known HOSTNAME "$(awk '{print $2}' "$SANDBOX/$N/other.pub")" ssh-ed25519 new.test new.test "$C1"
 check "prints nothing" [ -z "$OUT" ]
-refute "a slot into the store" [ -e "$K/conn/$C1/1" ] && [ "$(readlink "$K/conn/$C1/1")" != "${HOME}/.ssh/id_ed25519" ]
+# A slot may exist only for the ordinary key, never into the bogus target.
+if [ -e "$K/conn/$C1/1" ] || [ -L "$K/conn/$C1/1" ]; then
+    check "no slot into the store" [ "$(readlink "$K/conn/$C1/1")" = "${HOME}/.ssh/id_ed25519" ]
+fi
 
 new_case "reset forgets the previous connection and notes a running agent"
 add_host a alpha.test

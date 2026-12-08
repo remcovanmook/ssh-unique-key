@@ -55,9 +55,48 @@ check "refuses a multi-line value" [ "$STATUS" -ne 0 ]
 check "config unchanged" cmp -s "$D/config" "$SANDBOX/config.before"
 check "pin still first: ssh-conf cannot loosen it" grep -qxE 'yes|true' <<<"$(setting root@alpha.test stricthostkeychecking)"
 
+CASE="ssh-conf --json: one result, failures included"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+jconf() { OUT=$(ssh-conf --json "$@" 2>"$SANDBOX/err" </dev/null); STATUS=$?; }
+jconf alpha.test Compression yes
+check "set: exit 0" [ "$STATUS" -eq 0 ]
+check "set: result" python3 "$J" "$OUT" 'r == {"event":"result","ok":True,"host":"alpha.test","action":"set","option":"Compression","value":"yes","changed":True}'
+check "human text on stderr" grep -q "Set 'Compression'" "$SANDBOX/err"
+jconf alpha.test
+check "show: the options as a list" python3 "$J" "$OUT" 'r["ok"] and "Compression yes" in r["options"]'
+jconf alpha.test --remove Compression
+check "remove: changed" python3 "$J" "$OUT" 'r["action"] == "remove" and r["changed"] is True'
+jconf alpha.test --remove Compression
+check "remove again: unchanged: exit status" [ "$STATUS" -eq 0 ]
+check "remove again: unchanged" python3 "$J" "$OUT" 'r["changed"] is False'
+jconf nothere.test Port 22
+check "err: exit 1" [ "$STATUS" -eq 1 ]
+check "err: ok false with the message" python3 "$J" "$OUT" 'r["ok"] is False and r["error"] == "nothere.test is not a provisioned host." and r["exit"] == 1'
+jconf ../x Port 22
+check "a validator's error (in a subshell) is the result's error" python3 "$J" "$OUT" 'r["error"] == "Invalid hostname."'
+jconf alpha.test Port abc
+check "ssh's refusal reaches the result: exit status" [ "$STATUS" -ne 0 ]
+check "ssh's refusal reaches the result" python3 "$J" "$OUT" 'r["error"].startswith("ssh rejects that")'
+OUT=$(ssh-conf alpha.test -- --json 2>/dev/null </dev/null)
+check "after --, --json is not an option" [ "${OUT:0:1}" != "{" ]
+
+CASE="json_result: fields, numbers, lists and escaping"
+jr() { ( source "$K/bin/_ssh-unique-key.inc.sh"; _JSON_CHILD=1; json_result "$@" 3>&1 ); }
+check "strings are escaped" python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"event":"result","ok":True,"s":"a \"q\" \\ b\tc"}' "$(jr true s $'a "q" \\ b\tc')"
+check "%: numbers and literals" python3 -c 'import json,sys; assert json.loads(sys.argv[1]) == {"event":"result","ok":False,"n":42,"m":-3,"t":True,"z":None}' "$(jr false %n 42 %m -3 %t true %z null)"
+for v in 4-2 '' 1.5 - --1 007 1e3; do
+    check "%: '$v' is a string" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["n"] == sys.argv[2]' "$(jr true %n "$v")" "$v"
+done
+check "%: 0 is a number" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["n"] == 0' "$(jr true %n 0)"
+check "@: a list, empty lines skipped" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["l"] == ["a b", "c"]' "$(jr true @l $'a b\n\nc\n')"
+check "@: an empty list" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["l"] == []' "$(jr true @l "")"
+check "ok is true or false, nothing else" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["ok"] is False' "$(jr yes)"
+check "a control character is dropped" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["s"] == "ab"' "$(jr true s $'a\x01b')"
+
 CASE="ssh-history"
 out=$(ssh-history 2>&1 </dev/null); st=$?
-check "no command lists recent operations" [ "$st" -eq 0 ] && grep -q "conf-update" <<<"$out"
+check "no command lists recent operations" [ "$st" -eq 0 ]
+check "no command lists recent operations" grep -q "conf-update" <<<"$out"
 printf '%s\n' '{"ts":"2026-01-01T00:00:00Z","user":"u","action":"gen-key","target":"root@alpha.test","details":"x"}' \
     '{"ts":"2026-01-01T00:00:01Z","user":"u","action":"gen-key","target":"root@alphaXtest","details":"y"}' >> "$K/history.jsonl"
 out=$(ssh-history keys alpha.test 2>&1 </dev/null)
@@ -104,7 +143,8 @@ refute "removal left the notice line" grep -q 'notice.txt' "$D/config"
 refute "removal left notice.txt" [ -e "$D/notice.txt" ]
 check "removal kept other options" grep -q "^LocalForward " "$D/config"
 ( source "$K/bin/_ssh-unique-key.inc.sh"; set_host_notice "$D" $'two\nlines' ) 2>/dev/null
-check "a multi-line notice is refused" [ "$?" -ne 0 ] && [ ! -e "$D/notice.txt" ]
+check "a multi-line notice is refused" [ "$?" -ne 0 ]
+check "a multi-line notice is refused" [ ! -e "$D/notice.txt" ]
 
 CASE="hostile CLI input is refused before anything happens"
 MARK="$SANDBOX/injected"
@@ -124,7 +164,8 @@ for name in '../escape' '../../x' 'a/b' '-x' '..' 'x$(touch '"$MARK"')'; do
     out=$(ssh-template create "$name" 2>&1 </dev/null); st=$?
     check "ssh-template refuses: $name" [ "$st" -ne 0 ]
 done
-refute "a template directory escaped the store" [ -e "$K/escape" ] || [ -e "$HOME/.ssh/x" ]
+refute "a template directory escaped the store" [ -e "$K/escape" ]
+refute "a template directory escaped the store" [ -e "$HOME/.ssh/x" ]
 refute "any injected command ran" [ -e "$MARK" ]
 check "store unchanged" [ "$(cd "$K" && find . | sort | shasum)" = "$before" ]
 
@@ -156,7 +197,8 @@ for cmd in ssh-new ssh-del ssh-conf ssh-template ssh-host-rotate ssh-user-rotate
     check "$cmd -V prints the version" grep -q "ssh-unique-key version" <<<"$out"
 done
 out=$(ssh-list -v 2>&1 </dev/null); st=$?
-check "ssh-list -v runs (verbose), not version" [ "$st" -eq 0 ] && ! grep -q "ssh-unique-key version" <<<"$out"
+check "ssh-list -v runs (verbose), not version" [ "$st" -eq 0 ]
+refute "ssh-list -v runs (verbose), not version" grep -q "ssh-unique-key version" <<<"$out"
 
 CASE="ssh-new refuses a name that is a hand-made entry, before scanning"
 mkdir -p -m 700 "$K/by-host/hand.test/admin"
@@ -165,10 +207,13 @@ hosts_before=$(ls "$K/host-uuid" | sort)
 export FAKE_SCAN="$SANDBOX/scan"; : > "$FAKE_SCAN"
 out=$(PATH="$REPO_ROOT/tests/bash/stubs-keyscan:$PATH" ssh-new --no-connect admin@hand.test 2>&1 </dev/null); st=$?
 check "refused" [ "$st" -ne 0 ]
-check "says it is a hand-made entry and how to proceed" grep -q "made by hand" <<<"$out" && grep -q "mv '" <<<"$out"
+check "says it is a hand-made entry and how to proceed" grep -q "made by hand" <<<"$out"
+check "says it is a hand-made entry and how to proceed" grep -q "mv '" <<<"$out"
 refute "scanned the host" [ -s "$FAKE_SCAN.args" ]
 check "no new host" [ "$(ls "$K/host-uuid" | sort)" = "$hosts_before" ]
-check "the hand-made entry is untouched" [ -d "$K/by-host/hand.test" ] && [ ! -L "$K/by-host/hand.test" ] && [ "$(ls "$K/by-host/hand.test")" = "admin" ]
+check "the hand-made entry is untouched" [ -d "$K/by-host/hand.test" ]
+check "the hand-made entry is untouched" [ ! -L "$K/by-host/hand.test" ]
+check "the hand-made entry is untouched" [ "$(ls "$K/by-host/hand.test")" = "admin" ]
 rm -rf "$K/by-host/hand.test"
 
 CASE="ssh-del --name removes one name and nothing else"
@@ -181,7 +226,8 @@ check "name kept when refused" [ -L "$K/by-host/alias.test" ]
 out=$(ssh-del --yes --json --name alias.test 2>/dev/null </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
 refute "name removed" [ -e "$K/by-host/alias.test" ]
-check "the other names kept" [ -L "$K/by-host/alpha.test" ] && [ -L "$K/by-host/third.test" ]
+check "the other names kept" [ -L "$K/by-host/alpha.test" ]
+check "the other names kept" [ -L "$K/by-host/third.test" ]
 check "the login kept" [ -f "$D/root/identity" ]
 check "stored host keys unchanged" cmp -s "$D/known_host_keys" "$SANDBOX/khk.before"
 check "pin unchanged" cmp -s "$D/known_hosts.pin" "$SANDBOX/pin.before"
@@ -190,7 +236,8 @@ check "JSON result on stdout" python3 -c 'import json,sys; r=json.loads(sys.argv
 check "history records it" grep -q '"action":"unlink-name","target":"alias.test"' "$K/history.jsonl"
 out=$(ssh-del --yes --name third.test 2>&1 </dev/null)
 out=$(ssh-del --yes --name alpha.test 2>&1 </dev/null); st=$?
-check "the last name is refused" [ "$st" -ne 0 ] && grep -q "last name" <<<"$out"
+check "the last name is refused" [ "$st" -ne 0 ]
+check "the last name is refused" grep -q "last name" <<<"$out"
 check "the last name kept" [ -L "$K/by-host/alpha.test" ]
 for bad in nothere.test "root@alpha.test" "../alpha.test" "-oProxyCommand=x"; do
     out=$(ssh-del --yes --name "$bad" 2>&1 </dev/null); st=$?
@@ -198,25 +245,32 @@ for bad in nothere.test "root@alpha.test" "../alpha.test" "-oProxyCommand=x"; do
 done
 mkdir -p -m 700 "$K/by-host/hand.test/admin"
 out=$(ssh-del --yes --name hand.test 2>&1 </dev/null); st=$?
-check "refuses a hand-made entry" [ "$st" -ne 0 ] && [ -d "$K/by-host/hand.test/admin" ]
+check "refuses a hand-made entry" [ "$st" -ne 0 ]
+check "refuses a hand-made entry" [ -d "$K/by-host/hand.test/admin" ]
 rm -rf "$K/by-host/hand.test"
 ln -s "$K/host-uuid/$(printf '%064d' 0)" "$K/by-host/gone.test"
 out=$(ssh-del --yes --name gone.test 2>&1 </dev/null); st=$?
-check "a name of a host that is gone is removed" [ "$st" -eq 0 ] && [ ! -L "$K/by-host/gone.test" ]
-check "the real host untouched" [ -L "$K/by-host/alpha.test" ] && [ -f "$D/root/identity" ]
+check "a name of a host that is gone is removed" [ "$st" -eq 0 ]
+check "a name of a host that is gone is removed" [ ! -L "$K/by-host/gone.test" ]
+check "the real host untouched" [ -L "$K/by-host/alpha.test" ]
+check "the real host untouched" [ -f "$D/root/identity" ]
 
 CASE="ssh-del --expect-host: refuses a name that leads to another host"
 ln -s "$D" "$K/by-host/beta.test"
 out=$(ssh-del --yes --expect-host "$(printf '%064d' 1)" --name beta.test 2>&1 </dev/null); st=$?
-check "name mode: refused" [ "$st" -ne 0 ] && grep -q "expected host" <<<"$out"
+check "name mode: refused" [ "$st" -ne 0 ]
+check "name mode: refused" grep -q "expected host" <<<"$out"
 check "name kept" [ -L "$K/by-host/beta.test" ]
 out=$(ssh-del --yes --keep-remote --expect-host "$(printf '%064d' 1)" root@beta.test 2>&1 </dev/null); st=$?
-check "login mode: refused" [ "$st" -ne 0 ] && grep -q "expected host" <<<"$out"
+check "login mode: refused" [ "$st" -ne 0 ]
+check "login mode: refused" grep -q "expected host" <<<"$out"
 check "login kept" [ -f "$D/root/identity" ]
 out=$(ssh-del --yes --expect-host "../x" --name beta.test 2>&1 </dev/null); st=$?
-check "a malformed host id is refused" [ "$st" -ne 0 ] && [ -L "$K/by-host/beta.test" ]
+check "a malformed host id is refused" [ "$st" -ne 0 ]
+check "a malformed host id is refused" [ -L "$K/by-host/beta.test" ]
 out=$(ssh-del --yes --expect-host "$(basename "$D")" --name beta.test 2>&1 </dev/null); st=$?
-check "the right host: removed" [ "$st" -eq 0 ] && [ ! -e "$K/by-host/beta.test" ]
+check "the right host: removed" [ "$st" -eq 0 ]
+check "the right host: removed" [ ! -e "$K/by-host/beta.test" ]
 
 CASE="ssh-template --json: create and generate-keys, all or nothing"
 T="$K/templates"
@@ -234,7 +288,8 @@ refute "no temporary folder left" ls -d "$T/fleet"/.gen.*
 check "history records it" grep -q '"action":"template-genkeys","target":"fleet"' "$K/history.jsonl"
 fp=$(ssh-keygen -l -f "$T/fleet/id_ed25519.pub")
 out=$(ssh-template generate-keys fleet 2>&1 </dev/null); st=$?
-check "again: refused" [ "$st" -ne 0 ] && grep -q "already has keys" <<<"$out"
+check "again: refused" [ "$st" -ne 0 ]
+check "again: refused" grep -q "already has keys" <<<"$out"
 check "again: keys unchanged" [ "$(ssh-keygen -l -f "$T/fleet/id_ed25519.pub")" = "$fp" ]
 # ssh-keygen fails on the third key: nothing is left behind.
 mkdir -p "$SANDBOX/failkg"
@@ -246,7 +301,8 @@ EOF
 chmod +x "$SANDBOX/failkg/ssh-keygen"
 ssh-template create half >/dev/null 2>&1 </dev/null
 out=$(PATH="$SANDBOX/failkg:$PATH" ssh-template generate-keys half 2>&1 </dev/null); st=$?
-check "a failing ssh-keygen: refused" [ "$st" -ne 0 ] && grep -q "nothing was changed" <<<"$out"
+check "a failing ssh-keygen: refused" [ "$st" -ne 0 ]
+check "a failing ssh-keygen: refused" grep -q "nothing was changed" <<<"$out"
 refute "no key left behind" ls "$T/half"/id_*
 refute "no temporary folder left" ls -d "$T/half"/.gen.*
 
@@ -255,13 +311,16 @@ mkdir -p -m 700 "$D/ci"
 ln -s "../../../templates/fleet/id_ed25519" "$D/ci/identity"
 ln -s "../../../templates/fleet/id_ed25519.pub" "$D/ci/identity.pub"
 out=$(ssh-template --yes remove fleet 2>&1 </dev/null); st=$?
-check "refused, naming the login" [ "$st" -ne 0 ] && grep -q "used by: ci@alpha.test" <<<"$out"
+check "refused, naming the login" [ "$st" -ne 0 ]
+check "refused, naming the login" grep -q "used by: ci@alpha.test" <<<"$out"
 check "template kept" [ -f "$T/fleet/id_ed25519" ]
 rm -rf "$D/ci"
 out=$(ssh-template remove fleet 2>&1 </dev/null); st=$?
-check "no terminal, no --yes: refused" [ "$st" -ne 0 ] && [ -d "$T/fleet" ]
+check "no terminal, no --yes: refused" [ "$st" -ne 0 ]
+check "no terminal, no --yes: refused" [ -d "$T/fleet" ]
 out=$(ssh-template --yes --json remove fleet 2>/dev/null </dev/null); st=$?
-check "unused: removed" [ "$st" -eq 0 ] && [ ! -e "$T/fleet" ]
+check "unused: removed" [ "$st" -eq 0 ]
+check "unused: removed" [ ! -e "$T/fleet" ]
 check "JSON result" python3 -c 'import json,sys; assert json.loads(sys.argv[1])["action"]=="template-delete"' "$out"
 check "history records it" grep -q '"action":"template-delete","target":"fleet"' "$K/history.jsonl"
 

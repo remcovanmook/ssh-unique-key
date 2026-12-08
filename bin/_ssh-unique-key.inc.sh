@@ -35,6 +35,8 @@ VERBOSE=0
 # --- Utility Functions ---
 err() {
     echo -e "\033[0;31m[ERROR]\033[0m $*" >&2
+    # Under --json, the wrapper reports the last error in the result object.
+    if [ "$_JSON_CHILD" -eq 1 ]; then printf '%s\n' "$*" >&4; fi 2>/dev/null
     exit 1
 }
 
@@ -440,6 +442,122 @@ check_cert_validity() {
         return 1 
     fi
     return 0
+}
+
+# --- --json output -----------------------------------------------------------
+# A command that offers --json calls `json_wrap "$@"` before reading its
+# options. With --json among them, json_wrap runs the command again as a
+# child and never returns. The child prints only JSON lines on stdout: one
+# object per event ({"event":"..."}) and, last, the result object
+# ({"event":"result","ok":true|false,...}). Everything a human would read
+# goes to stderr. If the child ends without a result (err, a failed
+# command, a signal), the wrapper writes one for it, with ok false, the
+# child's last error message and its exit status. The exit status is the
+# child's either way.
+#
+#   json_event NAME FIELD...   one event line          (no-op without --json)
+#   json_result OK FIELD...    the result line, OK true|false
+#
+# A FIELD is KEY VALUE: a string. %KEY VALUE is a JSON number or literal
+# (true, false, null, or a whole number; anything else is sent as a
+# string). @KEY VALUE is a list of strings, one per line of VALUE.
+_JSON_CHILD=0
+JSON=0
+json_wrap() {
+    if [ "${SSHUK_JSON_CHILD:-}" = 1 ]; then
+        # This is the child: fd 3 is the JSON stream, fd 4 the error channel.
+        # Commands this one runs are not children of the wrapper.
+        unset SSHUK_JSON_CHILD
+        _JSON_CHILD=1; JSON=1
+        return 0
+    fi
+    local a
+    for a in "$@"; do
+        case "$a" in
+            --) return 0 ;;
+            --json) _json_run "$@" ;;
+        esac
+    done
+    return 0
+}
+
+_json_run() {
+    local work rc
+    work=$(mktemp -d "${TMPDIR:-/tmp}/sshuk-json.XXXXXX") || {
+        printf '{"event":"result","ok":false,"error":"Cannot create a temporary directory.","exit":1}\n'
+        exit 1
+    }
+    : > "$work/err"
+    # The child's stdout goes to stderr, its fd 3 into the pipe; the reader
+    # passes each line on and remembers the last one.
+    # (set -e in the command must not stop either side early.)
+    rc=0
+    {
+        local crc=0
+        SSHUK_JSON_CHILD=1 "${BASH:-bash}" "$0" "$@" 3>&1 1>&2 4>"$work/err" || crc=$?
+        echo "$crc" > "$work/rc"
+    } | {
+        local line last=""
+        while IFS= read -r line; do
+            printf '%s\n' "$line"
+            last=$line
+        done
+        rc=$(cat "$work/rc" 2>/dev/null) || rc=1
+        case "$rc" in ''|*[!0-9]*) rc=1 ;; esac
+        case "$last" in
+            '{"event":"result",'*) ;;
+            *)
+                local msg
+                msg=$(tail -n 1 "$work/err")
+                [ -n "$msg" ] || msg="Stopped (exit status $rc)."
+                [ "$rc" -ne 0 ] || rc=1
+                printf '{"event":"result","ok":false,"error":"%s","exit":%d}\n' "$(json_str "$msg")" "$rc"
+                ;;
+        esac
+        exit "$rc"
+    } || rc=$?
+    rm -rf "$work"
+    exit "$rc"
+}
+
+# _json_fields FIELD... -> the fields as ',"key":value' pairs.
+_json_fields() {
+    local k v out=""
+    while [ "$#" -ge 2 ]; do
+        k="$1"; v="$2"; shift 2
+        case "$k" in
+            %*) k=${k#%}
+                # A JSON number has no leading zeros (007 is not one).
+                local num='^-?(0|[1-9][0-9]*)$'
+                case "$v" in
+                    true|false|null) ;;
+                    *) [[ "$v" =~ $num ]] || v="\"$(json_str "$v")\"" ;;
+                esac
+                out="$out,\"$(json_str "$k")\":$v" ;;
+            @*) k=${k#@}
+                local item list="" sep=""
+                while IFS= read -r item; do
+                    [ -n "$item" ] || continue
+                    list="$list$sep\"$(json_str "$item")\""; sep=","
+                done <<< "$v"
+                out="$out,\"$(json_str "$k")\":[$list]" ;;
+            *)  out="$out,\"$(json_str "$k")\":\"$(json_str "$v")\"" ;;
+        esac
+    done
+    printf '%s' "$out"
+}
+
+json_event() {
+    [ "$_JSON_CHILD" -eq 1 ] || return 0
+    local name="$1"; shift
+    printf '{"event":"%s"%s}\n' "$(json_str "$name")" "$(_json_fields "$@")" >&3
+}
+
+json_result() {
+    [ "$_JSON_CHILD" -eq 1 ] || return 0
+    local ok="$1"; shift
+    [ "$ok" = true ] || ok=false
+    printf '{"event":"result","ok":%s%s}\n' "$ok" "$(_json_fields "$@")" >&3
 }
 
 # --- Shared inspection helpers ---------------------------------------------

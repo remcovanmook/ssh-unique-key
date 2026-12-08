@@ -134,6 +134,8 @@ Each new key has to log in before the old one is removed from the server.
 
 All commands take `-h` for help, `-v` for verbose output and `-V` for the version, as `ssh` does.
 
+For scripts, every command that changes something takes `--json`. Then stdout carries only JSON, one object per line: events as the command goes (`{"event":"installed",...}`), and last, always, the result (`{"event":"result","ok":true,...}`; on failure `"ok":false` with `"error"`). Everything meant for a person goes to stderr. `ssh-new --json` sets up the login without connecting. This holds for `ssh-new`, `ssh-conf`, `ssh-host-rotate`, `ssh-template-rotate`, `ssh-backup` and `ssh-restore`; `ssh-del`, `ssh-template`, `ssh-user-rotate` and `ssh-list` print their own JSON shapes, described in their `-h`.
+
 ## Web UI
 
 `ssh-ui` starts a local web server on a random port, bound to `127.0.0.1` only. A URL with a one-time authentication token is printed on startup. The token is exchanged for an HTTP-only cookie on first visit, then stripped from the URL.

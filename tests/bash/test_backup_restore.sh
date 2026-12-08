@@ -130,6 +130,22 @@ out=$(ssh-restore --yes "$SANDBOX/plain.tgz" 2>&1 </dev/null); st=$?
 check "exit 0" [ "$st" -eq 0 ]
 check "identity restored" [ -f "$(cd "$STORE/by-host/alias.test" && pwd -P)/root/identity" ]
 
+CASE="--json: one result, failures included"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+out=$(ssh-backup --json --no-encrypt -o "$SANDBOX/j.tgz" 2>/dev/null </dev/null); st=$?
+check "backup: exit 0" [ "$st" -eq 0 ]
+check "backup: the file, not encrypted" python3 "$J" "$out" 'r == {"event":"result","ok":True,"file":"'"$SANDBOX/j.tgz"'","encrypted":False}'
+out=$(ssh-backup --json --no-encrypt -o "$SANDBOX/j.tgz" 2>/dev/null </dev/null); st=$?
+check "backup over an existing file: exit status" [ "$st" -ne 0 ]
+check "backup over an existing file: ok false" python3 "$J" "$out" 'r["ok"] is False and "already exists" in r["error"]'
+new_home
+out=$(ssh-restore --json --yes "$SANDBOX/j.tgz" 2>/dev/null </dev/null); st=$?
+check "restore: exit 0" [ "$st" -eq 0 ]
+check "restore: the host count" python3 "$J" "$out" 'r["ok"] and r["file"] == "'"$SANDBOX/j.tgz"'" and r["hosts"] >= 1 and r["previous"].startswith("'"$STORE"'.pre-restore-")'
+out=$(ssh-restore --json "$SANDBOX/j.tgz" 2>/dev/null </dev/null); st=$?
+check "restore without --yes: exit status" [ "$st" -ne 0 ]
+check "restore without --yes: ok false" python3 "$J" "$out" 'r["ok"] is False and "confirmation needed" in r["error"]'
+
 CASE="no confirmation without a terminal"
 new_home
 before=$(tree "$STORE")
@@ -146,7 +162,8 @@ for kind in dotdot absolute outside symlink relsymlink hardlink fifo; do
     check "refused" [ "$st" -ne 0 ]
     check "says nothing was changed" grep -q "Nothing was changed" <<<"$out"
     check "store untouched" [ "$(tree "$STORE")" = "$before" ]
-    refute "wrote outside" [ -e "$SANDBOX/escaped" ] || [ -e /tmp/sshuk-escaped ]
+    refute "wrote outside" [ -e "$SANDBOX/escaped" ]
+    refute "wrote outside" [ -e /tmp/sshuk-escaped ]
     refute "staging left behind" ls -d "$HOME"/.ssh/.sshuk-restore.*
 done
 

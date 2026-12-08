@@ -44,6 +44,9 @@ source "${SCRIPT_DIR}/_ssh-unique-key.inc.sh"
 # shellcheck source=./_validators.inc.sh
 source "${SCRIPT_DIR}/_validators.inc.sh"
 
+# --json: run as a child that prints only JSON lines (see json_wrap).
+json_wrap "$@"
+
 usage() {
     cat <<'EOF'
 Usage: ssh-host-rotate [options] <host>
@@ -66,6 +69,9 @@ Options:
                          holds each new key), without prompting. Refuses if
                          any stored key is gone.
   --dry-run              Show the change; accept nothing
+  --json                 JSON lines on stdout, the result last. Without
+                         --expect or --accept-added it still asks at the
+                         terminal.
   -v, --verbose          Enable verbose output
   -h, --help             Show this help message
   -V, --version          Show version information
@@ -84,6 +90,7 @@ while [ "$#" -gt 0 ]; do
         -v|--verbose) VERBOSE=1; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
         --accept-added) ACCEPT_ADDED=1; shift ;;
+        --json) shift ;;            # handled by json_wrap
         --expect)
             [ "$#" -ge 2 ] || usage 1
             case "$2" in
@@ -173,6 +180,7 @@ if [ -f "$JOURNAL" ]; then
     info "Finishing an interrupted host-key change (${J_OLD:0:8} -> ${J_NEW:0:8})..."
     complete_rehost "$J_OLD" "$J_NEW" || err "Could not finish it; $JOURNAL is kept. Inspect $UUID_DIR by hand."
     log_event "rehost-resume" "$NAME" "UUID ${J_OLD:0:8} -> ${J_NEW:0:8}"
+    json_event resumed old_uuid "$J_OLD" new_uuid "$J_NEW"
 fi
 
 # --- Which host is this name? ---------------------------------------------
@@ -271,6 +279,7 @@ fi
 
 if [ "$SCAN" = "$STORED" ]; then
     info "The host keys of $NAME have not changed. Nothing to do."
+    json_result true host "$NAME" %changed false
     exit 0
 fi
 if [ "$ACCEPT_ADDED" -eq 1 ] && [ -n "$(comm -23 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))" ]; then
@@ -308,7 +317,7 @@ fp_of() { # "<type> <base64>" -> "SHA256:... (TYPE)"
 REMOVED=$(comm -23 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
 ADDED=$(comm -13 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
 KEPT=$(comm -12 <(printf '%s\n' "$STORED") <(printf '%s\n' "$SCAN"))
-SCAN_FPS=""; ADDED_FPS=""; SUMMARY_REMOVED=""; SUMMARY_ADDED=""
+SCAN_FPS=""; ADDED_FPS=""; SUMMARY_REMOVED=""; SUMMARY_ADDED=""; SUMMARY_KEPT=""
 
 {
     echo ""
@@ -332,6 +341,7 @@ while IFS= read -r k; do
     [ -n "$k" ] || continue
     f=$(fp_of "$k"); printf '  unchanged  %-18s %s\n' "${f#* }" "${f%% *}" >&2
     SCAN_FPS="$SCAN_FPS ${f%% *} "
+    SUMMARY_KEPT="$SUMMARY_KEPT ${f%% *}"
 done <<< "$KEPT"
 cat >&2 <<EOF
 
@@ -342,14 +352,24 @@ console, your provider, or its administrator.
 
 EOF
 
+# change_fields -> the json_result fields that describe the change.
+lines() { printf '%s' "$1" | tr ' ' '\n'; }
+change_fields() {
+    CHANGE=(host "$NAME" old_uuid "$OLD" new_uuid "$NEW" @names "$(lines "$NAMES")"
+            @removed "$(lines "$SUMMARY_REMOVED")" @added "$(lines "$SUMMARY_ADDED")"
+            @kept "$(lines "$SUMMARY_KEPT")")
+}
+change_fields
 if [ "$DRY_RUN" -eq 1 ]; then
     info "Dry run: nothing changed."
+    json_result true "${CHANGE[@]}" %changed false %dry_run true
     exit 0
 fi
 
 # --- Acceptance -------------------------------------------------------------
 if [ "$ACCEPT_ADDED" -eq 1 ]; then
     info "Accepted: the server proved it holds each added key, on a connection verified with the stored keys."
+    HOW=proven
 elif [ "${#EXPECT[@]}" -gt 0 ]; then
     matched_added=0
     for e in "${EXPECT[@]}"; do
@@ -363,6 +383,7 @@ elif [ "${#EXPECT[@]}" -gt 0 ]; then
         err "--expect matched only keys that did not change; it must name one of the added keys. Nothing changed."
     fi
     info "Expected fingerprint presented by the server."
+    HOW=expected
 else
     if [ ! -t 0 ]; then
         err "Not accepted: run ssh-host-rotate at a terminal, or pass --expect <fingerprint> verified out of band. Nothing changed."
@@ -370,10 +391,8 @@ else
     printf 'Type the host name (%s) to accept the new keys: ' "$NAME" >&2
     ANSWER=""
     read -r ANSWER
-    if [ "$ANSWER" != "$NAME" ]; then
-        info "Not accepted. Nothing changed."
-        exit 1
-    fi
+    [ "$ANSWER" = "$NAME" ] || err "Not accepted. Nothing changed."
+    HOW=confirmed
 fi
 
 # --- Apply --------------------------------------------------------------------
@@ -388,4 +407,5 @@ EVENT=rehost; [ "$ACCEPT_ADDED" -eq 1 ] && EVENT=rehost-added
 log_event "$EVENT" "$NAME" "UUID ${OLD:0:8} -> ${NEW:0:8}; removed:${SUMMARY_REMOVED:- none}; added:${SUMMARY_ADDED:- none}"
 info "New host keys accepted for:$NAMES"
 info "Your keys for each user on the host were kept."
+json_result true "${CHANGE[@]}" %changed true accepted "$HOW"
 exit 0

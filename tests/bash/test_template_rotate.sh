@@ -103,7 +103,8 @@ rot() { OUT=$(ssh-template-rotate "$@" 2>&1 </dev/null); STATUS=$?; }
 CASE="dry run and confirmation"
 OLD="$S/old.pub"; cp "$TPL/id_ed25519.pub" "$OLD"
 rot --dry-run work
-check "lists both logins" grep -q "a.test" <<<"$OUT" && grep -q "b.test" <<<"$OUT"
+check "lists both logins" grep -q "a.test" <<<"$OUT"
+check "lists both logins" grep -q "b.test" <<<"$OUT"
 check "dry run changes nothing" cmp -s "$TPL/id_ed25519.pub" "$OLD"
 rot work
 check "no terminal, no --yes: refused" [ "$STATUS" -ne 0 ]
@@ -170,13 +171,34 @@ refute "B still has the old key" has B "$CUR"
 check "a.test logs in" logs_in a.test
 check "b.test logs in" logs_in b.test
 
+CASE="--json: an event per login and step, the result last"
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+jrot() { OUT=$(ssh-template-rotate --json "$@" 2>/dev/null </dev/null); STATUS=$?; }
+jrot --dry-run work
+check "dry run: result lists the logins" python3 "$J" "$OUT" 'r["ok"] and r["dry_run"] is True and sorted(r["logins"]) == ["'"$ME"'@a.test", "'"$ME"'@b.test"] and r["keys"] == ["id_ed25519"]'
+check "dry run: a login event each" python3 "$J" "$OUT" 'sorted(e["host"] for e in ev if e["event"] == "login") == ["a.test", "b.test"]'
+jrot work
+check "no --yes: ok false, nothing changed: exit status" [ "$STATUS" -ne 0 ]
+check "no --yes: ok false, nothing changed" python3 "$J" "$OUT" 'r["ok"] is False and "Confirmation needed" in r["error"]'
+jrot --yes work
+check "rotated: exit 0" [ "$STATUS" -eq 0 ]
+check "rotated: installed and old-key-removed for each login" python3 "$J" "$OUT" 'r["ok"] and sorted(e["host"] for e in ev if e["event"] == "installed") == ["a.test", "b.test"] and sorted(e["host"] for e in ev if e["event"] == "old-key-removed") == ["a.test", "b.test"]'
+stop B
+jrot --yes work
+check "one server down: ok false, the failure named: exit status" [ "$STATUS" -ne 0 ]
+check "one server down: ok false, the failure named" python3 "$J" "$OUT" 'r["ok"] is False and "abandoned" in r["error"] and [e["host"] for e in ev if e["event"] == "install-failed"] == ["b.test"]'
+start B
+check "b.test logs in again" logs_in b.test
+
 CASE="templates that cannot be rotated this way, hostile names"
 mkdir -p -m 700 "$K/templates/opkt"; echo opk > "$K/templates/opkt/.type"
 rot --yes opkt
-check "OpenPubKey refused" [ "$STATUS" -ne 0 ] && grep -q "OpenPubKey" <<<"$OUT"
+check "OpenPubKey refused" [ "$STATUS" -ne 0 ]
+check "OpenPubKey refused" grep -q "OpenPubKey" <<<"$OUT"
 mkdir -p -m 700 "$K/templates/hw"; : > "$K/templates/hw/id_ed25519_sk"; : > "$K/templates/hw/id_ed25519_sk.pub"
 rot --yes hw
-check "hardware refused" [ "$STATUS" -ne 0 ] && grep -q "hardware" <<<"$OUT"
+check "hardware refused" [ "$STATUS" -ne 0 ]
+check "hardware refused" grep -q "hardware" <<<"$OUT"
 for bad in '../work' 'a/b' '-x' 'nothere'; do
     rot --yes "$bad"
     check "refuses '$bad'" [ "$STATUS" -ne 0 ]

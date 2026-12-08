@@ -589,7 +589,9 @@ The web UI is **stdlib-only Python** (post-refactor) plus **vendored JavaScript*
 | `/ws` | GET (Upgrade) | WebSocket for PTY-backed flows |
 | `/favicon.ico`, `/robots.txt` | GET | Trivial responses |
 
-Every state-mutating endpoint shells out to a `bin/ssh-*` script and reads `--json` output. Python does not call `ssh-keygen`/`ssh-keyscan`/`ssh-copy-id` directly. This eliminates the duplicated command-construction logic (W3) and ensures every mutation passes through `log_event`.
+Every state-mutating endpoint shells out to a `bin/ssh-*` script and reads `--json` output.
+
+`--json` for `ssh-new`, `ssh-conf`, `ssh-host-rotate`, `ssh-template-rotate`, `ssh-backup` and `ssh-restore` comes from one helper in the shared include, `json_wrap`. With `--json`, the command runs again as a child whose stdout is sent to stderr and whose fd 3 is the JSON stream: `json_event` writes one object per event, `json_result` the result, `{"event":"result","ok":...}`. The wrapper passes each line on and guarantees the last one is a result. When the child ends without one (an `err`, a failing command under `set -e`, a signal), the wrapper writes `"ok":false` with the child's last error message, which `err` also sends to fd 4, and `"exit"`. The exit status is the child's. Because of this, no exit path needs its own JSON, and a validator that fails in a `$(...)` still names its error. Python does not call `ssh-keygen`/`ssh-keyscan`/`ssh-copy-id` directly. This eliminates the duplicated command-construction logic (W3) and ensures every mutation passes through `log_event`.
 
 ### WebSocket protocol (hand-rolled)
 
