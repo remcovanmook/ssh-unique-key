@@ -1,6 +1,6 @@
 #!/bin/bash
 # Launch the web UI on the system python3. Stdlib only — no venv, no pip.
-set -e
-SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+set -u
+SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd) || exit 1
 LIB_DIR="$(dirname "$SCRIPT_DIR")/lib"
 exec python3 "$LIB_DIR/ssh-ui.py" "$@"

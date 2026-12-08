@@ -1,5 +1,7 @@
 #!/bin/bash
-set -e
+set -u
+# No set -e: every step that must stop the command checks its own status
+# (set -e skips failures inside && lists, conditions and $(...)).
 # Commands are started through links in ~/bin: follow them to the real
 # location, where the include files live (they are not linked into ~/bin).
 SCRIPT_PATH="$0"
@@ -35,6 +37,7 @@ TEMPLATE_NAME=""
 LEGACY_MODE=0
 NO_CONNECT=0
 PQ_CANDIDATE=0
+K_TYPE=""
 COMMENT_TEXT=""
 NO_COMMENT=0
 KEY_COMMENT=""
@@ -45,13 +48,13 @@ while [[ $# -gt 0 ]]; do
         -h|--help) usage ;;
         -V|--version) show_version ;;
         -v|--verbose) VERBOSE=1; shift ;;
-        --template) TEMPLATE_NAME="$2"; shift 2 ;;
+        --template) [ "$#" -ge 2 ] || err "--template needs a name."; TEMPLATE_NAME="$2"; shift 2 ;;
         --legacy) LEGACY_MODE=1; export SSHUK_LEGACY=1; shift ;;
         --no-connect) NO_CONNECT=1; shift ;;
         --json) shift ;;            # handled by json_wrap
-        --comment) COMMENT_TEXT="$2"; shift 2 ;;
+        --comment) [ "$#" -ge 2 ] || err "--comment needs a text."; COMMENT_TEXT="$2"; shift 2 ;;
         --no-comment) NO_COMMENT=1; shift ;;
-        --key-comment) KEY_COMMENT="$2"; shift 2 ;;
+        --key-comment) [ "$#" -ge 2 ] || err "--key-comment needs a text."; KEY_COMMENT="$2"; shift 2 ;;
         -*|--*) err "Unknown option $1"; usage ;;
         *) POSITIONAL_ARGS+=("$1"); shift ;;
     esac
@@ -105,7 +108,7 @@ ssh_config_args
 # Reached the way ssh reaches the name: HostName, Port and any ProxyJump or
 # ProxyCommand from your config (see scan_host_keys).
 SCAN_RC=0
-SCAN_KEYS=$(scan_host_keys "$HOST_NAME") || SCAN_RC=$?    # set -e: keep the status
+SCAN_KEYS=$(scan_host_keys "$HOST_NAME") || SCAN_RC=$?
 if [ "$SCAN_RC" -eq 2 ]; then
     err "$HOST_NAME is reached through a jump host or proxy command; scanning through it needs OpenSSH 8.5 or newer."
 fi
@@ -117,7 +120,7 @@ if [ -z "$SCAN_KEYS" ]; then
     err "Scan failed. Host unreachable or blocked."
 fi
 SCAN_SORTED=$(printf '%s\n' "$SCAN_KEYS" | awk -v n="$HOST_NAME" '{print n" "$0}' | sort)
-UUID=$(get_host_uuid_from_scan_data "$SCAN_SORTED")
+UUID=$(get_host_uuid_from_scan_data "$SCAN_SORTED") || exit 1
 
 # Is this host already in the store? Looked up three ways, because a host
 # must not slip in as "new" just because its keys changed:
@@ -147,10 +150,10 @@ if [ -z "$EXISTING" ] && [ -d "$UUID_DIR/$UUID" ]; then EXISTING="$UUID"; fi
 CANONICAL="$UUID_DIR/$UUID"
 
 # Connections before the host's own pin files exist are pinned to the scan.
-mkdir -p -m 700 "$BASE_DIR/tmp"
+mkdir -p -m 700 "$BASE_DIR/tmp" || err "Cannot create $BASE_DIR/tmp."
 SCAN_PIN=$(mktemp "$BASE_DIR/tmp/pin.XXXXXX") || err "Cannot create a temporary file."
 trap 'rm -f "$SCAN_PIN"' EXIT
-write_scan_pin "$SCAN_PIN" "$SCAN_KEYS"
+write_scan_pin "$SCAN_PIN" "$SCAN_KEYS" || err "Cannot write $SCAN_PIN."
 
 # --- Auth Check ---
 if ! check_key_auth_support "$USER_HOST_ARG" "$SCAN_PIN"; then
@@ -186,12 +189,13 @@ if [ -d "$CANONICAL" ]; then
         NEW_HOST=false
         # Keys verified identical; refresh the (informational) hostname column
         # so known_host_keys can pin connections to the current target name.
-        echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys"
+        echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys" || err "Cannot write $CANONICAL/known_host_keys."
     fi
 else
     info "Creating new identity..."
-    mkdir -p -m 700 "$CANONICAL"
-    echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys" && chmod 644 "$CANONICAL/known_host_keys"
+    mkdir -p -m 700 "$CANONICAL" || err "Cannot create $CANONICAL."
+    { echo "$SCAN_SORTED" > "$CANONICAL/known_host_keys" && chmod 644 "$CANONICAL/known_host_keys"; } ||
+        err "Cannot write $CANONICAL/known_host_keys."
     log_event "create-identity" "$HOST_NAME" "UUID: $UUID"
     NEW_HOST=true
 fi
@@ -199,7 +203,7 @@ json_event host host "$HOST_NAME" host_uuid "$UUID" %new "$NEW_HOST"
 
 # --- User Keys ---
 USER_DIR="$CANONICAL/$USER_NAME"
-mkdir -p -m 700 "$USER_DIR"
+mkdir -p -m 700 "$USER_DIR" || err "Cannot create $USER_DIR."
 KEY_FILE="$USER_DIR/identity"
 KEY_SOURCE=existing
 
@@ -245,7 +249,7 @@ if [ ! -f "$KEY_FILE" ]; then
                     info "Refreshing credentials via opkssh..."
                 fi
                 
-                opkssh login ${LOGIN_OPTS[@]+"${LOGIN_OPTS[@]}"}
+                opkssh login ${LOGIN_OPTS[@]+"${LOGIN_OPTS[@]}"} || err "opkssh login failed."
                 
                 # --- VALIDATION: Check if credentials actually updated ---
                 if [ ! -f "$CERT_PATH" ]; then
@@ -264,12 +268,12 @@ if [ ! -f "$KEY_FILE" ]; then
                 info "Credentials successfully refreshed and validated."
             fi
             
-            ln -s "../../../templates/$TEMPLATE_NAME/identity" "$KEY_FILE"
+            ln -s "../../../templates/$TEMPLATE_NAME/identity" "$KEY_FILE" || err "Cannot link the template key."
             if [ -f "$T_PATH/identity.pub" ]; then
-                ln -s "../../../templates/$TEMPLATE_NAME/identity.pub" "$KEY_FILE.pub"
+                ln -s "../../../templates/$TEMPLATE_NAME/identity.pub" "$KEY_FILE.pub" || err "Cannot link the template key."
             fi
             if [ -f "$T_PATH/identity-cert.pub" ]; then
-                ln -s "../../../templates/$TEMPLATE_NAME/identity-cert.pub" "$KEY_FILE-cert.pub"
+                ln -s "../../../templates/$TEMPLATE_NAME/identity-cert.pub" "$KEY_FILE-cert.pub" || err "Cannot link the template certificate."
             fi
             log_event "link-key" "$USER_HOST_ARG" "Template: $TEMPLATE_NAME (OPK)"
             KEY_SOURCE=template
@@ -300,9 +304,9 @@ if [ ! -f "$KEY_FILE" ]; then
             if [ -z "$K_TYPE" ]; then
                 err "No compatible key in template."
             fi
-            ln -s "../../../templates/$TEMPLATE_NAME/id_$K_TYPE" "$KEY_FILE"
+            ln -s "../../../templates/$TEMPLATE_NAME/id_$K_TYPE" "$KEY_FILE" || err "Cannot link the template key."
             if [ -f "$T_PATH/id_$K_TYPE.pub" ]; then
-                ln -s "../../../templates/$TEMPLATE_NAME/id_$K_TYPE.pub" "$KEY_FILE.pub"
+                ln -s "../../../templates/$TEMPLATE_NAME/id_$K_TYPE.pub" "$KEY_FILE.pub" || err "Cannot link the template key."
             fi
             log_event "link-key" "$USER_HOST_ARG" "Template: $TEMPLATE_NAME ($K_TYPE)"
             KEY_SOURCE=template
@@ -324,9 +328,10 @@ if [ ! -f "$KEY_FILE" ]; then
                    esac ;;
             *) K_ARGS=() ;;
         esac
-        ssh-keygen -t "$K_TYPE" -f "$KEY_FILE" -N "" -C "$KEY_COMMENT" "${K_ARGS[@]}"
+        ssh-keygen -t "$K_TYPE" -f "$KEY_FILE" -N "" -C "$KEY_COMMENT" ${K_ARGS[@]+"${K_ARGS[@]}"} ||
+            { rm -f "$KEY_FILE" "$KEY_FILE.pub"; err "ssh-keygen failed."; }
         PQ_CANDIDATE=1
-        chmod 600 "$KEY_FILE"
+        chmod 600 "$KEY_FILE" || err "Cannot set the permissions of $KEY_FILE."
         log_event "gen-key" "$USER_HOST_ARG" "Type: $K_TYPE"
         KEY_SOURCE=generated
     fi
@@ -337,16 +342,16 @@ json_event key user_host "$USER_HOST_ARG" source "$KEY_SOURCE" template "$TEMPLA
 CONF="$CANONICAL/config"
 
 if [ ! -f "$CONF" ]; then
-    touch "$CONF" && chmod 600 "$CONF"
+    { touch "$CONF" && chmod 600 "$CONF"; } || err "Cannot create $CONF."
     if [ -n "$TEMPLATE_NAME" ]; then
-        echo "Include ../../../templates/$TEMPLATE_NAME/config" >> "$CONF"
+        echo "Include ../../../templates/$TEMPLATE_NAME/config" >> "$CONF" || err "Cannot write $CONF."
     fi
 fi
 
 if [ "$LEGACY_MODE" -eq 1 ]; then
     if ! grep -q "KexAlgorithms" "$CONF"; then
-        echo -e "\n# Legacy Options enabled via --legacy" >> "$CONF"
-        get_legacy_options >> "$CONF"
+        { echo -e "\n# Legacy Options enabled via --legacy" && get_legacy_options; } >> "$CONF" ||
+            err "Cannot write $CONF."
         log_event "config-legacy" "$HOST_NAME" "Enabled legacy options"
     fi
 fi
@@ -443,7 +448,7 @@ info "Linking..."
 if [ -e "$HOST_DIR/$HOST_NAME" ] && [ ! -L "$HOST_DIR/$HOST_NAME" ]; then
     err "$HOST_DIR/$HOST_NAME appeared while provisioning; not replacing it."
 fi
-ln -sfn "$CANONICAL" "$HOST_DIR/$HOST_NAME"
+ln -sfn "$CANONICAL" "$HOST_DIR/$HOST_NAME" || err "Cannot register the name $HOST_NAME."
 # Index every stored host key, so ssh-unique-key-conn recognises this host by
 # its key under any name (see index_host_keys).
 index_host_keys "$CANONICAL" || warn "Could not index the host keys; this host will only be found by name."

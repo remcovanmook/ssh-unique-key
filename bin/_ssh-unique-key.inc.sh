@@ -80,10 +80,11 @@ log_event() {
 }
 
 ensure_base_dirs() {
-    mkdir -p -m 700 "$BASE_DIR" "$UUID_DIR" "$KEY_DIR" "$HOST_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR"
+    mkdir -p -m 700 "$BASE_DIR" "$UUID_DIR" "$KEY_DIR" "$HOST_DIR" "$TEMPLATE_DIR" "$CONF_TOP_DIR" "$CONF_BOT_DIR" ||
+        err "Cannot create the key store in $BASE_DIR."
     require_schema
     if [ ! -f "$LOG_FILE" ]; then
-        touch "$LOG_FILE" && chmod 600 "$LOG_FILE"
+        { touch "$LOG_FILE" && chmod 600 "$LOG_FILE"; } || err "Cannot create $LOG_FILE."
     fi
 }
 
@@ -175,20 +176,25 @@ stored_host_keys() {
 # be indexed.) ssh-unique-key-conn looks a server's key up here at connect
 # time and computes the name the same way.
 index_host_keys() {
-    local dir="$1" type b64
+    local dir="$1" type b64 rc=0
     [ -s "$dir/known_host_keys" ] || return 1
     mkdir -p -m 700 "$KEY_DIR" || return 1
-    stored_host_keys "$dir/known_host_keys" | while read -r type b64; do
-        ln -sfn "$dir" "$KEY_DIR/$(get_key_hash "$type $b64")"
-    done
+    # Read from a redirect, not a pipe: a failed link must reach rc.
+    while read -r type b64; do
+        [ -n "$type" ] || continue
+        ln -sfn "$dir" "$KEY_DIR/$(get_key_hash "$type $b64")" || rc=1
+    done < <(stored_host_keys "$dir/known_host_keys")
+    return "$rc"
 }
 
 unindex_host_keys() {
-    local dir="$1" type b64
+    local dir="$1" type b64 rc=0
     [ -f "$dir/known_host_keys" ] || return 0
-    stored_host_keys "$dir/known_host_keys" | while read -r type b64; do
-        rm -f "$KEY_DIR/$(get_key_hash "$type $b64")"
-    done
+    while read -r type b64; do
+        [ -n "$type" ] || continue
+        rm -f "$KEY_DIR/$(get_key_hash "$type $b64")" || rc=1
+    done < <(stored_host_keys "$dir/known_host_keys")
+    return "$rc"
 }
 
 # --- Host pinning ---

@@ -104,6 +104,13 @@ check "keys <host> includes user@host entries" grep -q "root@alpha.test" <<<"$ou
 refute "keys <host> treats the name as a pattern" grep -q "alphaXtest" <<<"$out"
 out=$(ssh-history list -n x 2>&1 </dev/null); st=$?
 check "-n needs a number" [ "$st" -ne 0 ]
+J="$REPO_ROOT/tests/bash/jsonl_check.py"
+out=$(ssh-history --json keys alpha.test 2>/dev/null </dev/null); st=$?
+check "--json: exit 0" [ "$st" -eq 0 ]
+check "--json: one entry per row, the count last" python3 "$J" "$out" 'r["ok"] and r["count"] == len(ev) and all(e["event"] == "entry" for e in ev) and {"ts":"2026-01-01T00:00:00Z","user":"u","action":"gen-key","target":"root@alpha.test","details":"x","event":"entry"} in ev'
+check "--json: the name is not a pattern" python3 "$J" "$out" 'all(e["target"] != "root@alphaXtest" for e in ev)'
+out=$(ssh-history --json list -n x 2>/dev/null </dev/null)
+check "--json: a bad -n is a failed result" python3 "$J" "$out" 'r["ok"] is False and r["error"] == "-n takes a number."'
 
 CASE="--comment notice: the text is data, never part of a command (W2)"
 PWNED="$SANDBOX/pwned"
@@ -305,6 +312,23 @@ check "a failing ssh-keygen: refused" [ "$st" -ne 0 ]
 check "a failing ssh-keygen: refused" grep -q "nothing was changed" <<<"$out"
 refute "no key left behind" ls "$T/half"/id_*
 refute "no temporary folder left" ls -d "$T/half"/.gen.*
+
+CASE="ssh-template --json list"
+ssh-template create plain >/dev/null 2>&1 </dev/null
+mkdir -p -m 700 "$T/opkt"; echo opk > "$T/opkt/.type"; echo https://issuer.test > "$T/opkt/.issuer"
+mkdir -p -m 700 "$T/hw"; : > "$T/hw/id_ed25519_sk"
+out=$(ssh-template --json list 2>/dev/null </dev/null); st=$?
+check "exit 0" [ "$st" -eq 0 ]
+check "every template, with its type" python3 -c 'import json,sys; r=json.loads(sys.argv[1]); t={x["name"]:x for x in r["templates"]}; assert r["ok"] and r["action"]=="template-list", r; assert t["plain"]["type"]=="standard" and t["opkt"]["type"]=="opk" and t["opkt"]["issuer"]=="https://issuer.test" and t["hw"]["type"]=="hardware", t' "$out"
+out=$(ssh-template list 2>/dev/null </dev/null)
+check "the plain list shows them too" grep -q "opkt (opk) \[https://issuer.test\]" <<<"$out"
+rm -rf "$T/opkt" "$T/hw" "$T/plain"
+
+CASE="ssh-new: an option without its value is refused, not read as unset"
+out=$(ssh-new --template 2>&1 </dev/null); st=$?
+check "exit non-zero" [ "$st" -ne 0 ]
+check "says what is missing" grep -q -- "--template needs a name" <<<"$out"
+refute "no bash error" grep -q "unbound variable" <<<"$out"
 
 CASE="ssh-template remove: refused while logins use the template"
 mkdir -p -m 700 "$D/ci"
