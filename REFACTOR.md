@@ -256,6 +256,10 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 > own; the hardware-key and OpenPubKey key generation was not run (it needs a
 > security key or a browser sign-in) and goes through `ssh-template`, like the
 > standard keys.
+>
+> The history check is now a regression test: `tests/bash/test_ui_history.sh`
+> calls each mutating endpoint of the real UI server and fails if the history
+> does not gain exactly the expected entries.
 
 **Goal:** every state mutation goes through a `bin/ssh-*` script with `--json` output. Python is pure orchestration.
 
