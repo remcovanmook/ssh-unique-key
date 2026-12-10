@@ -245,6 +245,18 @@ No file over ~250 lines. Each module has a `tests/python/test_<name>.py` compani
 
 ## Phase 4 — Web UI ↔ CLI seam (~1-2 weeks)
 
+> **Status: COMPLETE (2026-12-10).** All five tasks done; exit gate met. The
+> only process the web UI starts directly is `subprocess_runner.run_cli`, which
+> runs `bin/ssh-*`; `lib/ssh_ui/` names no `ssh-keygen`, `ssh-keyscan` or
+> `ssh-copy-id`. The history check was run against a sandboxed UI with a fake
+> server: creating a standard template (`template-create`, `template-genkeys`),
+> creating a hardware-key template, deleting a template, rotating one login,
+> the bulk upgrade, removing a host name and deleting a login each added their
+> `ssh-history` entry. The terminal's `create` runs `ssh-new`, which logs its
+> own; the hardware-key and OpenPubKey key generation was not run (it needs a
+> security key or a browser sign-in) and goes through `ssh-template`, like the
+> standard keys.
+
 **Goal:** every state mutation goes through a `bin/ssh-*` script with `--json` output. Python is pure orchestration.
 
 ### Tasks (Phase 4)
